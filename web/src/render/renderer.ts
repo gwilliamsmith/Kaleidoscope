@@ -9,8 +9,14 @@
  *
  * The on-screen canvas just blits the world canvas with the current zoom/pan,
  * and only when something changed.
+ *
+ * When WebGL2 is available the world canvas is drawn by GlLines instead (every
+ * line redrawn on the GPU each flush, see glLines.ts); the tile path above is the
+ * fallback. Add `?renderer=2d` to the URL to force the fallback, or
+ * `?renderer=webgl` to use WebGL even on a software (CPU) GPU.
  */
 import type { LineView, Simulation, StepDiff } from '../sim';
+import { GlLines } from './glLines';
 
 export interface View {
   /** Screen CSS pixels per world pixel. */
@@ -31,8 +37,11 @@ const MARGIN = 2;
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly world: HTMLCanvasElement;
-  private readonly wctx: CanvasRenderingContext2D;
+  private world: HTMLCanvasElement;
+  /** Set when the world canvas is drawn by the 2D tile path. */
+  private wctx: CanvasRenderingContext2D | null = null;
+  /** Set when the world canvas is drawn by WebGL. */
+  private gl: GlLines | null = null;
   /** Scratch canvas for dirty-cell redraws, see drawDirty(). */
   private readonly scratch: HTMLCanvasElement;
   private readonly sctx: CanvasRenderingContext2D;
@@ -49,6 +58,8 @@ export class Renderer {
   private cellLines: LineView[][] = [];
 
   private readonly dirty = new Set<number>();
+  /** WebGL path: lines changed since the last flush. */
+  private glDirty = false;
   private needsFullRedraw = true;
   private needsPresent = true;
 
@@ -62,9 +73,9 @@ export class Renderer {
     if (!ctx) throw new Error('Canvas 2D not supported');
     this.ctx = ctx;
     this.world = document.createElement('canvas');
-    const wctx = this.world.getContext('2d', { alpha: false });
-    if (!wctx) throw new Error('Canvas 2D not supported');
-    this.wctx = wctx;
+    const pick = typeof location !== 'undefined' ? new URLSearchParams(location.search).get('renderer') : null;
+    this.gl = pick === '2d' ? null : GlLines.create(pick === 'webgl');
+    if (!this.gl) this.use2d();
     this.scratch = document.createElement('canvas');
     const sctx = this.scratch.getContext('2d', { alpha: false });
     if (!sctx) throw new Error('Canvas 2D not supported');
@@ -77,6 +88,16 @@ export class Renderer {
 
   get worldHeight(): number {
     return this.rows * this.pitch;
+  }
+
+  /** The pattern picture at world resolution. */
+  private get worldImage(): CanvasImageSource {
+    return this.gl ? this.gl.image : this.world;
+  }
+
+  /** 'webgl' or '2d', for the HUD and debugging. */
+  get backend(): 'webgl' | '2d' {
+    return this.gl ? 'webgl' : '2d';
   }
 
   get lineCount(): number {
@@ -92,12 +113,18 @@ export class Renderer {
     // Guess: 8 px per cell like the Java default spacing (10) minus the point size, capped so huge grids fit in a canvas.
     this.pitch = Math.max(2, Math.min(8, Math.floor(MAX_WORLD_PX / Math.max(rows, cols))));
     this.lineWidth = Math.max(1, this.pitch * 0.2);
-    this.world.width = this.worldWidth;
-    this.world.height = this.worldHeight;
+    if (this.gl) {
+      this.gl.resize(this.worldWidth, this.worldHeight);
+    } else {
+      this.world.width = this.worldWidth;
+      this.world.height = this.worldHeight;
+    }
 
     this.lines.clear();
-    this.cellLines = Array.from({ length: rows * cols }, () => []);
-    for (const l of sim.lines()) this.indexAdd(l);
+    this.cellLines = this.gl ? [] : Array.from({ length: rows * cols }, () => []);
+    const all = [...sim.lines()].sort((a, b) => a.id - b.id);
+    for (const l of all) this.indexAdd(l);
+    this.gl?.reset(this.lines.values());
 
     this.dirty.clear();
     this.needsFullRedraw = true;
@@ -107,6 +134,18 @@ export class Renderer {
 
   /** Record a step's changes. Drawing happens in flush(). */
   applyDiff(diff: StepDiff): void {
+    if (this.gl) {
+      for (const l of diff.removed) {
+        if (this.lines.delete(l.id)) this.gl.remove(l);
+      }
+      for (const l of diff.added) {
+        const copy = { ...l };
+        this.lines.set(l.id, copy);
+        this.gl.add(copy);
+      }
+      if (diff.removed.length || diff.added.length) this.glDirty = true;
+      return;
+    }
     for (const l of diff.removed) {
       this.indexRemove(l);
       this.markLine(l);
@@ -119,6 +158,16 @@ export class Renderer {
 
   /** Redraw dirty cells into the world canvas. */
   flush(): void {
+    if (this.gl?.isLost) this.fallBackTo2d();
+    if (this.gl) {
+      if (!this.needsFullRedraw && !this.glDirty) return;
+      this.lastDirtyCells = this.needsFullRedraw ? this.rows * this.cols : 0;
+      this.gl.draw(this.worldWidth, this.worldHeight, this.pitch, this.lineWidth, this.background);
+      this.needsFullRedraw = false;
+      this.glDirty = false;
+      this.needsPresent = true;
+      return;
+    }
     const total = this.rows * this.cols;
     this.lastDirtyCells = this.needsFullRedraw ? total : this.dirty.size;
     if (this.needsFullRedraw) {
@@ -152,7 +201,7 @@ export class Renderer {
     // Crisp pixels when zoomed in, smooth when zoomed out.
     ctx.imageSmoothingEnabled = scale * dpr < 1;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(this.world, x * dpr, y * dpr, this.worldWidth * scale * dpr, this.worldHeight * scale * dpr);
+    ctx.drawImage(this.worldImage, x * dpr, y * dpr, this.worldWidth * scale * dpr, this.worldHeight * scale * dpr);
   }
 
   invalidateView(): void {
@@ -243,7 +292,7 @@ export class Renderer {
     const octx = out.getContext('2d');
     if (!octx) throw new Error('Canvas 2D not supported');
     octx.imageSmoothingEnabled = false;
-    octx.drawImage(this.world, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    octx.drawImage(this.worldImage, sx, sy, sw, sh, 0, 0, out.width, out.height);
     return new Promise((resolve, reject) =>
       out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encode failed'))), 'image/png'),
     );
@@ -271,9 +320,32 @@ export class Renderer {
 
   // -------------------------------------------------------------- internals
 
+  private use2d(): void {
+    const wctx = this.world.getContext('2d', { alpha: false });
+    if (!wctx) throw new Error('Canvas 2D not supported');
+    this.wctx = wctx;
+  }
+
+  /** The GPU context was lost: switch to the Canvas 2D tile path for good. */
+  private fallBackTo2d(): void {
+    this.gl = null;
+    const fresh = document.createElement('canvas');
+    fresh.width = this.worldWidth;
+    fresh.height = this.worldHeight;
+    this.world = fresh;
+    this.use2d();
+    const lines = [...this.lines.values()];
+    this.lines.clear();
+    this.cellLines = Array.from({ length: this.rows * this.cols }, () => []);
+    for (const l of lines) this.indexAdd(l);
+    this.dirty.clear();
+    this.needsFullRedraw = true;
+  }
+
   private indexAdd(l: LineView): void {
     const copy = { ...l };
     this.lines.set(l.id, copy);
+    if (this.gl) return;
     this.cellLines[l.fromRow * this.cols + l.fromCol].push(copy);
     this.cellLines[l.toRow * this.cols + l.toCol].push(copy);
   }
@@ -282,11 +354,8 @@ export class Renderer {
     const existing = this.lines.get(l.id);
     if (!existing) return;
     this.lines.delete(l.id);
-    for (const cell of [l.fromRow * this.cols + l.fromCol, l.toRow * this.cols + l.toCol]) {
-      const list = this.cellLines[cell];
-      const i = list.indexOf(existing);
-      if (i >= 0) list.splice(i, 1);
-    }
+    unlist(this.cellLines[l.fromRow * this.cols + l.fromCol], existing);
+    unlist(this.cellLines[l.toRow * this.cols + l.toCol], existing);
   }
 
   /** A line touches the boxes of both endpoints, and a diagonal also grazes the two corner-sharing cells. */
@@ -320,56 +389,77 @@ export class Renderer {
   }
 
   /**
-   * Redraw whole TILE x TILE cell tiles. Each tile is drawn into a scratch
-   * canvas with every line that can reach it (lines incident to the tile or
-   * the one-cell ring around it), then copied into the world canvas.
+   * Redraw whole TILE x TILE cell tiles. Dirty tiles in the same tile row are
+   * merged into runs (gaps of one tile are filled in), and each run is drawn
+   * into a scratch canvas with every line that can reach it (lines incident to
+   * the run or the one-cell ring around it), then copied into the world canvas
+   * with one drawImage. drawImage calls were the main cost, so fewer, wider
+   * copies matter more than drawing a few extra cells.
    *
    * Why not just clip in the world canvas: Chromium anti-aliases clipped
    * strokes (and strokes on different canvases) slightly differently, so a
    * clipped redraw left faint seams. Drawing every tile, in full redraws too,
-   * through this one path makes the result depend only on the tile's lines,
-   * so incremental frames match a full redraw exactly. The two-cell margin
-   * keeps lines off the scratch canvas edge.
+   * through this one path makes each pixel depend only on the lines that reach
+   * it (drawn in the same order, at an offset that is a whole number of
+   * pixels), so incremental frames match a full redraw exactly. The two-cell
+   * margin keeps lines off the scratch canvas edge.
    */
   private drawTiles(tiles: Iterable<number>): void {
     const p = this.pitch;
     const c = this.cols;
     const tilesAcross = Math.ceil(c / TILE);
-    const size = (TILE + 2 * MARGIN) * p;
-    if (this.scratch.width !== size) {
-      this.scratch.width = size;
-      this.scratch.height = size;
+    const width = (tilesAcross * TILE + 2 * MARGIN) * p;
+    const height = (TILE + 2 * MARGIN) * p;
+    if (this.scratch.width !== width || this.scratch.height !== height) {
+      this.scratch.width = width;
+      this.scratch.height = height;
+    }
+    // Tile row -> sorted tile columns.
+    const byRow = new Map<number, number[]>();
+    for (const tile of tiles) {
+      const tr = Math.floor(tile / tilesAcross);
+      let cols = byRow.get(tr);
+      if (!cols) byRow.set(tr, (cols = []));
+      cols.push(tile - tr * tilesAcross);
     }
     const s = this.sctx;
+    const wctx = this.wctx!;
+    wctx.imageSmoothingEnabled = false;
     const seen = new Set<number>();
     const nearby: LineView[] = [];
-    this.wctx.imageSmoothingEnabled = false;
-    for (const tile of tiles) {
-      const row0 = Math.floor(tile / tilesAcross) * TILE;
-      const col0 = (tile % tilesAcross) * TILE;
-      const row1 = Math.min(this.rows, row0 + TILE);
-      const col1 = Math.min(c, col0 + TILE);
-      seen.clear();
-      nearby.length = 0;
-      for (let r = Math.max(0, row0 - 1); r < Math.min(this.rows, row1 + 1); r++) {
-        for (let cc = Math.max(0, col0 - 1); cc < Math.min(c, col1 + 1); cc++) {
-          for (const l of this.cellLines[r * c + cc]) {
-            if (!seen.has(l.id)) {
-              seen.add(l.id);
-              nearby.push(l);
+    for (const [tr, tcs] of byRow) {
+      tcs.sort((a, b) => a - b);
+      let i = 0;
+      while (i < tcs.length) {
+        let j = i;
+        while (j + 1 < tcs.length && tcs[j + 1] - tcs[j] <= 2) j++;
+        const row0 = tr * TILE;
+        const col0 = tcs[i] * TILE;
+        const row1 = Math.min(this.rows, row0 + TILE);
+        const col1 = Math.min(c, (tcs[j] + 1) * TILE);
+        i = j + 1;
+        seen.clear();
+        nearby.length = 0;
+        for (let r = Math.max(0, row0 - 1); r < Math.min(this.rows, row1 + 1); r++) {
+          for (let cc = Math.max(0, col0 - 1); cc < Math.min(c, col1 + 1); cc++) {
+            for (const l of this.cellLines[r * c + cc]) {
+              if (!seen.has(l.id)) {
+                seen.add(l.id);
+                nearby.push(l);
+              }
             }
           }
         }
+        nearby.sort(drawOrder);
+        const w = (col1 - col0) * p;
+        const h = (row1 - row0) * p;
+        s.setTransform(1, 0, 0, 1, 0, 0);
+        s.fillStyle = this.background;
+        s.fillRect(0, 0, w + 2 * MARGIN * p, height);
+        s.setTransform(1, 0, 0, 1, (MARGIN - col0) * p, (MARGIN - row0) * p);
+        this.strokeLines(s, nearby);
+        wctx.drawImage(this.scratch, MARGIN * p, MARGIN * p, w, h, col0 * p, row0 * p, w, h);
       }
-      nearby.sort(drawOrder);
-      s.setTransform(1, 0, 0, 1, 0, 0);
-      s.fillStyle = this.background;
-      s.fillRect(0, 0, size, size);
-      s.setTransform(1, 0, 0, 1, (MARGIN - col0) * p, (MARGIN - row0) * p);
-      this.strokeLines(s, nearby);
-      const w = (col1 - col0) * p;
-      const h = (row1 - row0) * p;
-      this.wctx.drawImage(this.scratch, MARGIN * p, MARGIN * p, w, h, col0 * p, row0 * p, w, h);
     }
   }
 
@@ -393,6 +483,14 @@ export class Renderer {
 /** Java draws the grid border ("edge") lines after everything else; otherwise oldest first. */
 function drawOrder(a: LineView, b: LineView): number {
   return Number(a.edge) - Number(b.edge) || a.id - b.id;
+}
+
+function unlist(list: LineView[], l: LineView): void {
+  const i = list.indexOf(l);
+  if (i < 0) return;
+  // Order within a cell doesn't matter: drawTiles sorts before drawing.
+  list[i] = list[list.length - 1];
+  list.pop();
 }
 
 function hex(color: number): string {

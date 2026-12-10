@@ -9,8 +9,24 @@ import { Renderer, type View } from './render/renderer';
 
 export type StepListener = (sim: Simulation, diff: StepDiff) => void;
 
-/** Most steps run in one animation frame, so a high step rate can't freeze the tab. */
-const MAX_STEPS_PER_FRAME = 50;
+/**
+ * Stepping gets a time budget per animation frame and stops early when it runs
+ * out, so any speed keeps the page responsive. The budget adapts: it shrinks when
+ * frames run late (the browser needs the rest of the frame to composite) and
+ * creeps back up while they're on time, settling near the most the display's
+ * refresh rate allows.
+ */
+const MIN_BUDGET_MS = 2;
+/** Most of a frame that stepping may take. */
+const MAX_BUDGET_SHARE = 0.75;
+/**
+ * When drawing is slow, draw less often instead of stepping less: a new picture
+ * waits until at least this many times the last draw's duration has passed, so
+ * drawing takes at most about 1 / (1 + DRAW_SPACING) of the time.
+ */
+const DRAW_SPACING = 2;
+/** Highest settable speed. Far above what a frame can fit, so it means "as fast as possible". */
+export const MAX_SPEED = 100_000;
 /** Share links can ask to fast-forward; cap it like features/share.ts does. */
 const MAX_FAST_FORWARD = 100_000;
 
@@ -23,6 +39,19 @@ export class App implements AppHandle {
   private running = false;
   private carry = 0;
   private lastTime = 0;
+  /** Time the last frame spent drawing (flush + present), in ms. */
+  private drawMs = 0;
+  private lastDraw = 0;
+  /** Current per-frame stepping budget (ms) and the shortest frame seen (≈ refresh interval). */
+  private budgetMs = 8;
+  private frameMs = 1000 / 60;
+  /** Recent frame intervals; the refresh interval is taken as their minimum. */
+  private readonly recentFrames = new Float64Array(60).fill(1000 / 60);
+  private recentIndex = 0;
+  /** Measured steps per second while running (for the HUD). */
+  actualSpeed = 0;
+  private rateSteps = 0;
+  private rateStart = 0;
   private readonly stepListeners = new Set<StepListener>();
   private readonly changeListeners = new Set<() => void>();
   notify?: (msg: string) => void;
@@ -51,6 +80,8 @@ export class App implements AppHandle {
     this.running = true;
     this.carry = 0;
     this.lastTime = performance.now();
+    this.rateStart = this.lastTime;
+    this.rateSteps = 0;
     this.emitChange();
   }
 
@@ -73,7 +104,7 @@ export class App implements AppHandle {
   }
 
   setSpeed(stepsPerSecond: number): void {
-    this.speed = Math.max(0.1, stepsPerSecond);
+    this.speed = Math.min(MAX_SPEED, Math.max(0.1, stepsPerSecond));
     this.emitChange();
   }
 
@@ -165,16 +196,49 @@ export class App implements AppHandle {
 
   private readonly frame = (now: number): void => {
     if (this.running) {
-      const dt = Math.min(0.25, (now - this.lastTime) / 1000);
+      const elapsed = now - this.lastTime;
+      if (elapsed > 0) {
+        // Refresh interval: the shortest recent frame (late frames are only ever longer).
+        this.recentFrames[this.recentIndex] = Math.max(elapsed, 4);
+        this.recentIndex = (this.recentIndex + 1) % this.recentFrames.length;
+        this.frameMs = Math.min(...this.recentFrames);
+        const cap = this.frameMs * MAX_BUDGET_SHARE;
+        if (elapsed > this.frameMs * 1.5) this.budgetMs = Math.max(MIN_BUDGET_MS, this.budgetMs * 0.85);
+        else this.budgetMs = Math.min(cap, this.budgetMs + 0.25);
+      }
+      const dt = Math.min(0.25, elapsed / 1000);
       this.carry += dt * this.speed;
-      let n = Math.floor(this.carry);
-      this.carry -= n;
-      n = Math.min(n, MAX_STEPS_PER_FRAME);
-      for (let i = 0; i < n && this.running; i++) this.doStep();
+      const want = Math.floor(this.carry);
+      this.carry -= want;
+      const start = performance.now();
+      const drawDue = start - this.lastDraw >= this.drawMs * DRAW_SPACING;
+      const budget = drawDue ? Math.max(this.budgetMs / 4, this.budgetMs - this.drawMs) : this.budgetMs;
+      let n = 0;
+      while (n < want && this.running) {
+        this.doStep();
+        n++;
+        if (performance.now() - start > budget) break;
+      }
+      // Couldn't fit them all: drop the backlog instead of trying to catch up.
+      if (n < want) this.carry = 0;
+      this.rateSteps += n;
+      if (now - this.rateStart >= 500) {
+        this.actualSpeed = (this.rateSteps * 1000) / (now - this.rateStart);
+        this.rateSteps = 0;
+        this.rateStart = now;
+      }
       if (n > 0) {
-        this.renderer.flush();
+        if (drawDue || !this.running) {
+          const drawStart = performance.now();
+          this.renderer.flush();
+          this.renderer.present();
+          this.lastDraw = performance.now();
+          this.drawMs = this.lastDraw - drawStart;
+        }
         this.emitChange();
       }
+    } else {
+      this.actualSpeed = 0;
     }
     this.lastTime = now;
     this.renderer.present();

@@ -1,4 +1,4 @@
-import type { App } from '../app';
+import { MAX_SPEED, type App } from '../app';
 import { randomSeed } from '../features';
 import { DEFAULT_SETTINGS, type GrowthMode, type RunConfig, type SeedCount } from '../sim';
 
@@ -8,11 +8,15 @@ const $ = <T extends HTMLElement>(id: string) => {
   return el as T;
 };
 
-/** Speed slider is logarithmic: 0..100 maps to 0.5..240 steps per second. */
+/**
+ * Speed slider is logarithmic: 0..99 maps to 0.5..10,000 steps per second and
+ * the far right (100) is "Max": as many steps as fit in each frame.
+ */
 const MIN_SPS = 0.5;
-const MAX_SPS = 240;
-const sliderToSpeed = (v: number) => MIN_SPS * Math.pow(MAX_SPS / MIN_SPS, v / 100);
-const speedToSlider = (s: number) => (100 * Math.log(s / MIN_SPS)) / Math.log(MAX_SPS / MIN_SPS);
+const MAX_SPS = 10_000;
+const sliderToSpeed = (v: number) => (v >= 100 ? MAX_SPEED : MIN_SPS * Math.pow(MAX_SPS / MIN_SPS, v / 99));
+const speedToSlider = (s: number) =>
+  s >= MAX_SPEED ? 100 : Math.min(99, (99 * Math.log(s / MIN_SPS)) / Math.log(MAX_SPS / MIN_SPS));
 
 /**
  * Wire the side panel. `startRun` should go through Features.startRun so
@@ -99,7 +103,12 @@ export function mountControls(app: App, startRun: (config: RunConfig) => void): 
       syncInputsFromConfig();
     }
     play.textContent = app.isRunning() ? 'Pause' : 'Play';
-    speedOut.textContent = `${formatSpeed(app.speed)} steps/s`;
+    const target = app.speed >= MAX_SPEED ? 'Max' : `${formatSpeed(app.speed)} steps/s`;
+    // Show the measured rate when it falls short of the setting.
+    speedOut.textContent =
+      app.isRunning() && app.actualSpeed > 0 && app.actualSpeed < app.speed * 0.9
+        ? `${target} (${formatSpeed(app.actualSpeed)}/s actual)`
+        : target;
     statStep.textContent = String(app.sim.stepCount);
     statLines.textContent = String(app.renderer.lineCount);
     statDirty.textContent = String(app.renderer.lastDirtyCells);
@@ -180,7 +189,7 @@ function clampInt(v: string, lo: number, hi: number, fallback: number): number {
 }
 
 function formatSpeed(s: number): string {
-  return s < 10 ? s.toFixed(1) : String(Math.round(s));
+  return s < 10 ? s.toFixed(1) : Math.round(s).toLocaleString('en-US');
 }
 
 function downloadBlob(blob: Blob, name: string): void {
