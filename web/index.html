@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Kaleidoscope</title>
+  </head>
+  <body>
+    <main class="layout">
+      <aside class="panel" id="panel">
+        <h1>Kaleidoscope</h1>
+
+        <section class="group">
+          <div class="row">
+            <button id="play" class="primary" title="Play / pause (Space)">Play</button>
+            <button id="step" title="Step once (S)">Step</button>
+          </div>
+          <label class="field">
+            <span>Speed <output id="speed-out"></output></span>
+            <input id="speed" type="range" min="0" max="100" step="1" />
+          </label>
+          <label class="field">
+            <span>Mode</span>
+            <select id="mode">
+              <option value="regular">Regular</option>
+              <option value="mutation">Mutation</option>
+              <option value="depth">Depth based</option>
+              <option value="growth">Growth</option>
+            </select>
+          </label>
+        </section>
+
+        <section class="group">
+          <h2>Seed</h2>
+          <div class="row">
+            <label class="field grow">
+              <span>Seed number</span>
+              <input id="seed" type="number" min="0" max="4294967295" step="1" />
+            </label>
+            <label class="field">
+              <span>Symmetry</span>
+              <select id="seed-count">
+                <option value="any">Any</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="4">4</option>
+                <option value="8">8</option>
+              </select>
+            </label>
+          </div>
+          <div class="row">
+            <label class="field"><span>Rows</span><input id="rows" type="number" min="10" max="1000" step="1" /></label>
+            <label class="field"><span>Cols</span><input id="cols" type="number" min="10" max="1000" step="1" /></label>
+          </div>
+          <div class="row">
+            <button id="reseed" title="New random seed (R)">Reseed</button>
+            <button id="restart" title="Restart with the seed above">Restart</button>
+          </div>
+        </section>
+
+        <section class="group">
+          <h2>View</h2>
+          <div class="row">
+            <button id="zoom-out" title="Zoom out (-)">−</button>
+            <button id="zoom-in" title="Zoom in (+)">+</button>
+            <button id="fit" title="Fit to window (F)">Fit</button>
+          </div>
+        </section>
+
+        <section class="group">
+          <h2>Export</h2>
+          <label class="check"><input id="crop" type="checkbox" /> Crop to pattern</label>
+          <button id="export">Save PNG</button>
+        </section>
+
+        <!-- Save/load, share link, auto-capture and scheduler (src/features). -->
+        <div id="feature-controls"></div>
+
+        <dl class="stats">
+          <dt>Step</dt><dd id="stat-step">0</dd>
+          <dt>Lines</dt><dd id="stat-lines">0</dd>
+          <dt>Redrawn cells</dt><dd id="stat-dirty">0</dd>
+          <dt>Cell</dt><dd id="stat-cell">–</dd>
+        </dl>
+      </aside>
+      <div class="stage">
+        <canvas id="canvas" aria-label="Kaleidoscope pattern"></canvas>
+      </div>
+    </main>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
