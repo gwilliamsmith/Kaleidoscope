@@ -16,6 +16,7 @@
  * without waiting on the GL context. Blitting a WebGL canvas element directly
  * halved the frame rate on Chrome/ANGLE (measured: 60 fps -> 33 fps at 201x201).
  */
+import { displayColor } from './palette';
 import type { LineView } from '../sim';
 
 /** Bytes per instance: x0, y0, x1, y1 as float32 + RGBA8 color. */
@@ -159,9 +160,10 @@ class InstanceList {
     this.f32[f + 2] = l.toCol;
     this.f32[f + 3] = l.toRow;
     const b = i * STRIDE + 16;
-    this.u8[b] = (l.color >> 16) & 255;
-    this.u8[b + 1] = (l.color >> 8) & 255;
-    this.u8[b + 2] = l.color & 255;
+    const color = displayColor(l.color);
+    this.u8[b] = (color >> 16) & 255;
+    this.u8[b + 1] = (color >> 8) & 255;
+    this.u8[b + 2] = color & 255;
     this.u8[b + 3] = 255;
   }
 

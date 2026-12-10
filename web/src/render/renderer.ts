@@ -15,6 +15,7 @@
  * fallback. Add `?renderer=2d` to the URL to force the fallback, or
  * `?renderer=webgl` to use WebGL even on a software (CPU) GPU.
  */
+import { displayColor, setDarkCanvas } from './palette';
 import type { LineView, Simulation, StepDiff } from '../sim';
 import { GlLines } from './glLines';
 
@@ -156,6 +157,19 @@ export class Renderer {
     this.dirty.clear();
     this.needsFullRedraw = true;
     if (sizeChanged) this.fit();
+    this.needsPresent = true;
+  }
+
+  /**
+   * Switch the pattern between the light (Java-style white) and dark canvas.
+   * Redraws everything; near-black lines are drawn light on the dark canvas.
+   */
+  setCanvasTheme(dark: boolean, background: string): void {
+    setDarkCanvas(dark);
+    this.background = background;
+    this.gl?.reset(this.lines.values());
+    this.glDirty = true;
+    this.needsFullRedraw = true;
     this.needsPresent = true;
   }
 
@@ -527,7 +541,7 @@ function unlist(list: LineView[], l: LineView): void {
 }
 
 function hex(color: number): string {
-  return '#' + (color & 0xffffff).toString(16).padStart(6, '0');
+  return '#' + displayColor(color).toString(16).padStart(6, '0');
 }
 
 function clamp(v: number, lo: number, hi: number): number {

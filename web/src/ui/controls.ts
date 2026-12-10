@@ -1,6 +1,6 @@
 import { MAX_SPEED, type App, type Symmetry } from '../app';
 import { randomSeed } from '../features';
-import { DEFAULT_OVERLAY_COLORS, drawOverlay, type Cell, type OverlayState } from '../render/overlay';
+import { DARK_OVERLAY_COLORS, DEFAULT_OVERLAY_COLORS, drawOverlay, type Cell, type OverlayColors, type OverlayState } from '../render/overlay';
 import type { GrowthMode, LineInfo, RunConfig, SeedCount, SimSettings } from '../sim';
 
 const $ = <T extends HTMLElement>(id: string) => {
@@ -25,6 +25,7 @@ export type Tool = 'pan' | 'draw';
 export class UiState {
   tool: Tool = 'pan';
   overlay: OverlayState = { showNodes: true, drawMode: false, hover: null, anchor: null, mirrors: [] };
+  overlayColors: OverlayColors = DARK_OVERLAY_COLORS;
   private readonly listeners = new Set<() => void>();
   onChange(fn: () => void): void {
     this.listeners.add(fn);
@@ -67,7 +68,11 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
   const applyTheme = (theme: string) => {
     document.documentElement.dataset.theme = theme;
     $('theme').textContent = theme === 'dark' ? '☀︎' : '☾';
-    app.renderer.stageColor = getComputedStyle(document.documentElement).getPropertyValue('--stage').trim() || '#12141b';
+    const css = getComputedStyle(document.documentElement);
+    const dark = theme === 'dark';
+    app.renderer.stageColor = css.getPropertyValue('--stage').trim() || '#12141b';
+    app.renderer.setCanvasTheme(dark, css.getPropertyValue('--grid').trim() || (dark ? '#07080b' : '#ffffff'));
+    ui.overlayColors = dark ? DARK_OVERLAY_COLORS : DEFAULT_OVERLAY_COLORS;
     app.renderer.invalidateView();
   };
   applyTheme(localStorage.getItem('kaleidoscope.theme') ?? 'dark');
@@ -298,7 +303,7 @@ export function mountCanvasInput(app: App, ui: UiState): void {
   let pressedOnAnchor = false;
   let movedSincePress = false;
 
-  r.overlay = (ctx) => drawOverlay(ctx, r, ui.overlay, DEFAULT_OVERLAY_COLORS);
+  r.overlay = (ctx) => drawOverlay(ctx, r, ui.overlay, ui.overlayColors);
 
   const local = (e: { clientX: number; clientY: number }) => {
     const rect = canvas.getBoundingClientRect();

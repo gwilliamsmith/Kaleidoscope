@@ -16,6 +16,7 @@
   color-scheme: dark;
   --bg: #0d0f14;
   --stage: #12141b;
+  --grid: #07080b;
   --panel: #161922;
   --card: #1c202b;
   --card-2: #232838;
@@ -29,6 +30,7 @@
   color-scheme: light;
   --bg: #f3f4f8;
   --stage: #e7e9f0;
+  --grid: #ffffff;
   --panel: #fbfbfd;
   --card: #ffffff;
   --card-2: #f1f2f7;

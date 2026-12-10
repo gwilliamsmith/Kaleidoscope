@@ -120,6 +120,15 @@ export interface OverlayColors {
   mirror: string;
 }
 
+export const DARK_OVERLAY_COLORS: OverlayColors = {
+  node: '#7c869e',
+  axis: '#b4bccd',
+  hover: 'rgba(140, 160, 255, 0.95)',
+  anchor: '#22c55e',
+  candidate: 'rgba(34, 211, 238, 0.9)',
+  mirror: 'rgba(34, 197, 94, 0.6)',
+};
+
 export const DEFAULT_OVERLAY_COLORS: OverlayColors = {
   node: '#5b6478',
   axis: '#2b3140',
