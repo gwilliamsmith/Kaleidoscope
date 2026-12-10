@@ -4,7 +4,7 @@
  * to this object instead of to each other. Implements the features' AppHandle.
  */
 import type { AppHandle } from './features';
-import { createRun, Simulation, watchMutations, type GrowthMode, type RunConfig, type SimSnapshot, type StepDiff } from './sim';
+import { createRun, Simulation, watchMutations, type GrowthMode, type LineInfo, type RunConfig, type SimSettings, type SimSnapshot, type StepDiff } from './sim';
 import { Renderer, type View } from './render/renderer';
 
 export type StepListener = (sim: Simulation, diff: StepDiff) => void;
@@ -13,6 +13,15 @@ export type StepListener = (sim: Simulation, diff: StepDiff) => void;
 const MAX_STEPS_PER_FRAME = 50;
 /** Share links can ask to fast-forward; cap it like features/share.ts does. */
 const MAX_FAST_FORWARD = 100_000;
+/** How many drawing edits Undo can go back. */
+const MAX_UNDO = 50;
+
+export type Symmetry = 1 | 2 | 4 | 8;
+
+export interface GridPoint {
+  row: number;
+  col: number;
+}
 
 export class App implements AppHandle {
   private _sim!: Simulation;
@@ -26,6 +35,12 @@ export class App implements AppHandle {
   private readonly stepListeners = new Set<StepListener>();
   private readonly changeListeners = new Set<() => void>();
   notify?: (msg: string) => void;
+  /** While > 0, out-of-step sim changes don't rebuild the picture (see batch()). */
+  private batching = 0;
+  private batchDirty = false;
+  private undoStack: SimSnapshot[] = [];
+  /** True once the user has drawn on or cleared this run (share links can't replay that). */
+  edited = false;
 
   constructor(canvas: HTMLCanvasElement, config: RunConfig, stepTo = 0) {
     this.renderer = new Renderer(canvas);
@@ -87,6 +102,13 @@ export class App implements AppHandle {
     this.emitChange();
   }
 
+  /** Change sim settings mid-run (trim, consume, mutation...). Kept in the run config for share links. */
+  setSettings(partial: Partial<SimSettings>): void {
+    this._sim.setSettings(partial);
+    this._config = { ...this._config, settings: { ...this._config.settings, ...partial } };
+    this.emitChange();
+  }
+
   /** Start a fresh seeded run, optionally fast-forwarded to `stepTo`. */
   startRun(config: RunConfig, stepTo = 0): void {
     const sim = createRun(config);
@@ -126,14 +148,124 @@ export class App implements AppHandle {
     return () => this.changeListeners.delete(listener);
   }
 
+  // ---------------------------------------------------------------- drawing
+
+  /** Mirror transforms for a symmetry: identity first. 8-way needs a square grid. */
+  private mirrorTransforms(symmetry: Symmetry): ((p: GridPoint) => GridPoint)[] {
+    const R = this._sim.rows - 1;
+    const C = this._sim.cols - 1;
+    const t: ((p: GridPoint) => GridPoint)[] = [(p) => p];
+    if (symmetry >= 2) t.push((p) => ({ row: p.row, col: C - p.col }));
+    if (symmetry >= 4) t.push((p) => ({ row: R - p.row, col: p.col }), (p) => ({ row: R - p.row, col: C - p.col }));
+    if (symmetry >= 8 && R === C) {
+      for (const f of t.slice()) t.push((p) => {
+        const q = f(p);
+        return { row: q.col, col: q.row };
+      });
+    }
+    return t;
+  }
+
+  /** Distinct grid positions that mirror `p` under the given symmetry (p first). */
+  mirrorsOf(p: GridPoint, symmetry: Symmetry): GridPoint[] {
+    const seen = new Set<string>();
+    const out: GridPoint[] = [];
+    for (const f of this.mirrorTransforms(symmetry)) {
+      const q = f(p);
+      const k = `${q.row},${q.col}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        out.push(q);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Draw a line between two neighbouring nodes as a new family (like clicking
+   * two nodes in the Java app), plus its mirrored copies. Returns how many
+   * lines were placed. Call beginEdit() first so Undo can take it back.
+   */
+  drawLine(a: GridPoint, b: GridPoint, info: LineInfo, symmetry: Symmetry): number {
+    if (Math.max(Math.abs(a.row - b.row), Math.abs(a.col - b.col)) !== 1) return 0;
+    let placed = 0;
+    const seen = new Set<string>();
+    this.batch(() => {
+      for (const f of this.mirrorTransforms(symmetry)) {
+        const p = f(a);
+        const q = f(b);
+        const k1 = `${p.row},${p.col}-${q.row},${q.col}`;
+        const k2 = `${q.row},${q.col}-${p.row},${p.col}`;
+        if (seen.has(k1) || seen.has(k2)) continue;
+        seen.add(k1);
+        if (this._sim.createNewFamily(p.row, p.col, q.row, q.col, { ...info })) placed++;
+      }
+    });
+    if (placed) {
+      this.edited = true;
+      this.emitChange();
+    }
+    return placed;
+  }
+
+  /** Remember the current state so undo() can return to it. */
+  beginEdit(): void {
+    this.undoStack.push(this._sim.snapshot());
+    if (this.undoStack.length > MAX_UNDO) this.undoStack.shift();
+  }
+
+  /** Drop the last beginEdit() if nothing changed after it. */
+  cancelEdit(): void {
+    this.undoStack.pop();
+  }
+
+  get canUndo(): boolean {
+    return this.undoStack.length > 0;
+  }
+
+  undo(): boolean {
+    const snap = this.undoStack.pop();
+    if (!snap) return false;
+    this.install(Simulation.fromSnapshot(snap), this._config, true);
+    return true;
+  }
+
+  /** Remove every line except the grid border, ready to draw a pattern by hand. */
+  clearGrid(): void {
+    this.beginEdit();
+    this._sim.reset();
+    this.edited = true;
+    this.emitChange();
+  }
+
+  /** Run `fn` with picture rebuilds deferred to one rebuild at the end. */
+  private batch(fn: () => void): void {
+    this.batching++;
+    try {
+      fn();
+    } finally {
+      this.batching--;
+      if (this.batching === 0 && this.batchDirty) {
+        this.batchDirty = false;
+        this.renderer.attach(this._sim);
+      }
+    }
+  }
+
   // -------------------------------------------------------------- internals
 
-  private install(sim: Simulation, config: RunConfig): void {
+  private install(sim: Simulation, config: RunConfig, keepHistory = false): void {
+    if (!keepHistory) {
+      this.undoStack = [];
+      this.edited = false;
+    }
     this._sim = sim;
     this._config = { ...config, rows: sim.rows, cols: sim.cols, settings: { ...config.settings } };
     // Scheduler events and user lines change the sim outside step(): rebuild the picture then.
     watchMutations(sim, () => {
-      if (this._sim === sim) this.renderer.attach(sim);
+      if (this._sim !== sim) return;
+      if (this.batching > 0) this.batchDirty = true;
+      else this.renderer.attach(sim);
     });
     this.renderer.attach(sim);
     this.emitChange();
@@ -177,6 +309,9 @@ export class App implements AppHandle {
       }
     }
     this.lastTime = now;
+    // Also covers new runs and edits made while paused: without this the
+    // world canvas stayed blank (a black square) until the first step.
+    this.renderer.flush();
     this.renderer.present();
     requestAnimationFrame(this.frame);
   };

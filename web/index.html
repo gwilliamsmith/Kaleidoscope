@@ -1,92 +1,158 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Kaleidoscope</title>
   </head>
   <body>
-    <main class="layout">
-      <aside class="panel" id="panel">
-        <h1>Kaleidoscope</h1>
+    <div class="app" id="app">
+      <aside class="sidebar" id="panel">
+        <header class="brand">
+          <span class="logo" aria-hidden="true"></span>
+          <h1>Kaleidoscope</h1>
+          <button id="theme" class="icon ghost" title="Switch light / dark theme" aria-label="Switch theme">☀︎</button>
+        </header>
 
-        <section class="group">
+        <section class="card transport">
           <div class="row">
-            <button id="play" class="primary" title="Play / pause (Space)">Play</button>
-            <button id="step" title="Step once (S)">Step</button>
+            <button id="play" class="primary big" title="Play / pause (Space)">
+              <span class="play-icon" aria-hidden="true">▶</span><span id="play-label">Play</span>
+            </button>
+            <button id="step" class="big" title="Step once (S)">Step</button>
           </div>
           <label class="field">
-            <span>Speed <output id="speed-out"></output></span>
+            <span class="label-row">Speed <output id="speed-out"></output></span>
             <input id="speed" type="range" min="0" max="100" step="1" />
           </label>
-          <label class="field">
-            <span>Mode</span>
-            <select id="mode">
-              <option value="regular">Regular</option>
-              <option value="mutation">Mutation</option>
-              <option value="depth">Depth based</option>
-              <option value="growth">Growth</option>
-            </select>
-          </label>
-        </section>
-
-        <section class="group">
-          <h2>Seed</h2>
-          <div class="row">
-            <label class="field grow">
-              <span>Seed number</span>
-              <input id="seed" type="number" min="0" max="4294967295" step="1" />
-            </label>
-            <label class="field">
-              <span>Symmetry</span>
-              <select id="seed-count">
-                <option value="any">Any</option>
-                <option value="1">1</option>
-                <option value="2">2</option>
-                <option value="4">4</option>
-                <option value="8">8</option>
-              </select>
-            </label>
-          </div>
-          <div class="row">
-            <label class="field"><span>Rows</span><input id="rows" type="number" min="10" max="1000" step="1" /></label>
-            <label class="field"><span>Cols</span><input id="cols" type="number" min="10" max="1000" step="1" /></label>
-          </div>
-          <div class="row">
-            <button id="reseed" title="New random seed (R)">Reseed</button>
-            <button id="restart" title="Restart with the seed above">Restart</button>
+          <div class="field">
+            <span>Growth mode</span>
+            <div class="segmented" id="mode" role="radiogroup" aria-label="Growth mode">
+              <button type="button" role="radio" data-value="regular" title="Regular">Regular</button>
+              <button type="button" role="radio" data-value="mutation" title="Mutation">Mutation</button>
+              <button type="button" role="radio" data-value="depth" title="Depth based">Depth</button>
+              <button type="button" role="radio" data-value="growth" title="Growth">Growth</button>
+            </div>
           </div>
         </section>
 
-        <section class="group">
-          <h2>View</h2>
-          <div class="row">
-            <button id="zoom-out" title="Zoom out (-)">−</button>
-            <button id="zoom-in" title="Zoom in (+)">+</button>
-            <button id="fit" title="Fit to window (F)">Fit</button>
+        <details class="card" open>
+          <summary>Seed &amp; grid</summary>
+          <div class="body">
+            <div class="row">
+              <label class="field grow">
+                <span>Seed</span>
+                <input id="seed" type="number" min="0" max="4294967295" step="1" />
+              </label>
+              <label class="field">
+                <span>Symmetry</span>
+                <select id="seed-count">
+                  <option value="any">Any</option>
+                  <option value="1">1</option>
+                  <option value="2">2</option>
+                  <option value="4">4</option>
+                  <option value="8">8</option>
+                </select>
+              </label>
+            </div>
+            <div class="row">
+              <label class="field grow"><span>Rows</span><input id="rows" type="number" min="10" max="1000" step="1" /></label>
+              <span class="times" aria-hidden="true">×</span>
+              <label class="field grow"><span>Columns</span><input id="cols" type="number" min="10" max="1000" step="1" /></label>
+            </div>
+            <div class="row">
+              <button id="reseed" title="New random seed (R)">New seed</button>
+              <button id="restart" title="Restart with the seed above">Restart</button>
+            </div>
           </div>
-        </section>
+        </details>
 
-        <section class="group">
-          <h2>Export</h2>
-          <label class="check"><input id="crop" type="checkbox" /> Crop to pattern</label>
-          <button id="export">Save PNG</button>
-        </section>
+        <details class="card" id="draw-card" open>
+          <summary>Draw a pattern</summary>
+          <div class="body">
+            <p class="hint">Switch to <b>Draw</b> (D), click a node, then click or drag through its neighbours. Each line starts a new family.</p>
+            <div class="row">
+              <label class="field">
+                <span>Colour</span>
+                <input id="brush-color" type="color" value="#000000" />
+              </label>
+              <label class="field grow">
+                <span>Mirror</span>
+                <select id="brush-symmetry">
+                  <option value="1">Off</option>
+                  <option value="2">2-way</option>
+                  <option value="4" selected>4-way</option>
+                  <option value="8">8-way</option>
+                </select>
+              </label>
+            </div>
+            <div class="row">
+              <label class="field grow" title="Steps the line lives (Java default 50)"><span>Health</span><input id="brush-health" type="number" min="1" max="100000" value="50" /></label>
+              <label class="field grow" title="Steps between reproductions (Java default 1)"><span>Repro clock</span><input id="brush-clock" type="number" min="1" max="100000" value="1" /></label>
+              <label class="field grow" title="Mutation chance out of 20000"><span>Mutation</span><input id="brush-mutation" type="number" min="0" max="20000" value="0" /></label>
+            </div>
+            <div class="row">
+              <button id="undo" title="Undo last drawing (Ctrl+Z)">Undo</button>
+              <button id="clear" title="Remove every line but the border">Clear grid</button>
+            </div>
+            <p class="hint subtle" id="edited-note" hidden>Drawn patterns are kept by Save, not by share links.</p>
+          </div>
+        </details>
 
-        <!-- Save/load, share link, auto-capture and scheduler (src/features). -->
-        <div id="feature-controls"></div>
+        <details class="card">
+          <summary>Rules</summary>
+          <div class="body">
+            <label class="switch"><input id="set-trim" type="checkbox" /><span>Trim</span><small>Lines lose 1 health per step</small></label>
+            <label class="switch"><input id="set-mutate-color" type="checkbox" /><span>Mutate colour</span><small>Mutations shift colour</small></label>
+            <label class="switch"><input id="set-mutate-health" type="checkbox" /><span>Mutate health</span><small>Mutations change health</small></label>
+            <label class="switch"><input id="set-consume" type="checkbox" /><span>Consume</span><small>Lines eat node food (applies on restart)</small></label>
+          </div>
+        </details>
 
-        <dl class="stats">
-          <dt>Step</dt><dd id="stat-step">0</dd>
-          <dt>Lines</dt><dd id="stat-lines">0</dd>
-          <dt>Redrawn cells</dt><dd id="stat-dirty">0</dd>
-          <dt>Cell</dt><dd id="stat-cell">–</dd>
-        </dl>
+        <details class="card">
+          <summary>Export image</summary>
+          <div class="body">
+            <label class="switch"><input id="crop" type="checkbox" /><span>Crop to pattern</span></label>
+            <button id="export">Save PNG</button>
+          </div>
+        </details>
+
+        <details class="card">
+          <summary>Save, share &amp; automate</summary>
+          <!-- Save/load, share link, auto-capture and scheduler (src/features). -->
+          <div class="body" id="feature-controls"></div>
+        </details>
       </aside>
-      <div class="stage">
+
+      <main class="stage" id="stage">
         <canvas id="canvas" aria-label="Kaleidoscope pattern"></canvas>
-      </div>
-    </main>
+
+        <div class="toolbar top" role="toolbar" aria-label="Canvas tools">
+          <button id="toggle-panel" class="icon" title="Show / hide panel ([)" aria-label="Toggle panel">☰</button>
+          <span class="sep"></span>
+          <div class="segmented compact" id="tool" role="radiogroup" aria-label="Tool">
+            <button type="button" role="radio" data-value="pan" title="Pan and zoom (V)">✋ Pan</button>
+            <button type="button" role="radio" data-value="draw" title="Draw lines between nodes (D)">✎ Draw</button>
+          </div>
+          <span class="sep"></span>
+          <button id="zoom-out" class="icon" title="Zoom out (-)" aria-label="Zoom out">−</button>
+          <output id="zoom-out-label" class="zoom" title="Screen pixels per cell"></output>
+          <button id="zoom-in" class="icon" title="Zoom in (+)" aria-label="Zoom in">+</button>
+          <button id="fit" title="Fit to window (F)">Fit</button>
+          <span class="sep"></span>
+          <button id="nodes" class="toggle" title="Show grid nodes (G)" aria-pressed="true">Nodes</button>
+        </div>
+
+        <div class="hud" aria-live="off">
+          <span><b id="stat-step">0</b> steps</span>
+          <span><b id="stat-lines">0</b> lines</span>
+          <span id="stat-cell-wrap">node <b id="stat-cell">–</b></span>
+          <span class="subtle" title="Cells redrawn in the last frame"><b id="stat-dirty">0</b> redrawn</span>
+        </div>
+
+        <div class="toast" id="toast" role="status" hidden></div>
+      </main>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

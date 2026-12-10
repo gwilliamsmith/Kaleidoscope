@@ -1,6 +1,7 @@
-import type { App } from '../app';
+import type { App, Symmetry } from '../app';
 import { randomSeed } from '../features';
-import { DEFAULT_SETTINGS, type GrowthMode, type RunConfig, type SeedCount } from '../sim';
+import { DEFAULT_OVERLAY_COLORS, drawOverlay, type Cell, type OverlayState } from '../render/overlay';
+import type { GrowthMode, LineInfo, RunConfig, SeedCount, SimSettings } from '../sim';
 
 const $ = <T extends HTMLElement>(id: string) => {
   const el = document.getElementById(id);
@@ -14,24 +15,92 @@ const MAX_SPS = 240;
 const sliderToSpeed = (v: number) => MIN_SPS * Math.pow(MAX_SPS / MIN_SPS, v / 100);
 const speedToSlider = (s: number) => (100 * Math.log(s / MIN_SPS)) / Math.log(MAX_SPS / MIN_SPS);
 
+export type Tool = 'pan' | 'draw';
+
+/** UI state shared by the panel, the canvas input and the overlay. */
+export class UiState {
+  tool: Tool = 'pan';
+  overlay: OverlayState = { showNodes: true, drawMode: false, hover: null, anchor: null, mirrors: [] };
+  private readonly listeners = new Set<() => void>();
+  onChange(fn: () => void): void {
+    this.listeners.add(fn);
+  }
+  emit(): void {
+    for (const l of this.listeners) l();
+  }
+}
+
 /**
- * Wire the side panel. `startRun` should go through Features.startRun so
- * per-run state (auto-capture cooldown) resets too.
+ * Wire the side panel and toolbar. `startRun` should go through
+ * Features.startRun so per-run state (auto-capture cooldown) resets too.
  */
-export function mountControls(app: App, startRun: (config: RunConfig) => void): void {
+export function mountControls(app: App, ui: UiState, startRun: (config: RunConfig) => void): void {
+  const root = $('app');
   const play = $<HTMLButtonElement>('play');
+  const playLabel = $('play-label');
+  const playIcon = play.querySelector('.play-icon') as HTMLElement;
   const speed = $<HTMLInputElement>('speed');
   const speedOut = $<HTMLOutputElement>('speed-out');
-  const mode = $<HTMLSelectElement>('mode');
+  const mode = $('mode');
   const seed = $<HTMLInputElement>('seed');
   const seedCount = $<HTMLSelectElement>('seed-count');
   const rows = $<HTMLInputElement>('rows');
   const cols = $<HTMLInputElement>('cols');
   const crop = $<HTMLInputElement>('crop');
+  const tool = $('tool');
+  const nodesBtn = $<HTMLButtonElement>('nodes');
+  const undoBtn = $<HTMLButtonElement>('undo');
+  const editedNote = $('edited-note');
+  const zoomLabel = $<HTMLOutputElement>('zoom-out-label');
+  const rules: [string, keyof SimSettings][] = [
+    ['set-trim', 'trim'],
+    ['set-mutate-color', 'mutateColor'],
+    ['set-mutate-health', 'mutateHealth'],
+    ['set-consume', 'consume'],
+  ];
+
+  // Theme: remembered per browser, dark by default (guess).
+  const applyTheme = (theme: string) => {
+    document.documentElement.dataset.theme = theme;
+    $('theme').textContent = theme === 'dark' ? '☀︎' : '☾';
+    app.renderer.stageColor = getComputedStyle(document.documentElement).getPropertyValue('--stage').trim() || '#12141b';
+    app.renderer.invalidateView();
+  };
+  applyTheme(localStorage.getItem('kaleidoscope.theme') ?? 'dark');
+  $('theme').addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+    localStorage.setItem('kaleidoscope.theme', next);
+    applyTheme(next);
+  });
+
+  // Toast for app.notify (scheduler events, warnings).
+  const toast = $('toast');
+  let toastTimer = 0;
+  app.notify = (msg: string) => {
+    toast.textContent = msg;
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => (toast.hidden = true), 3000);
+  };
+
+  const togglePanel = () => {
+    root.classList.toggle('panel-hidden');
+    // The canvas resizes after the grid transition.
+    setTimeout(() => app.renderer.invalidateView(), 220);
+  };
+
+  const setTool = (t: Tool) => {
+    ui.tool = t;
+    ui.overlay.drawMode = t === 'draw';
+    if (t !== 'draw') {
+      ui.overlay.anchor = null;
+      ui.overlay.mirrors = [];
+    }
+    ui.emit();
+  };
 
   const syncInputsFromConfig = () => {
     const c = app.config;
-    mode.value = c.settings.mode ?? DEFAULT_SETTINGS.mode;
     seed.value = String(c.seed);
     const counts = c.settings.seedCounts;
     seedCount.value = counts && counts.length === 1 ? String(counts[0]) : 'any';
@@ -40,7 +109,7 @@ export function mountControls(app: App, startRun: (config: RunConfig) => void): 
   };
 
   const formConfig = (): RunConfig => {
-    const settings = { ...app.config.settings, mode: mode.value as GrowthMode };
+    const settings = { ...app.config.settings, mode: app.sim.mode };
     if (seedCount.value === 'any') delete settings.seedCounts;
     else settings.seedCounts = [Number(seedCount.value) as SeedCount];
     return {
@@ -53,6 +122,13 @@ export function mountControls(app: App, startRun: (config: RunConfig) => void): 
 
   const reseed = () => startRun({ ...formConfig(), seed: randomSeed() });
   const restart = () => startRun(formConfig());
+  const undo = () => {
+    if (app.undo()) {
+      ui.overlay.anchor = null;
+      ui.overlay.mirrors = [];
+      ui.emit();
+    }
+  };
 
   play.addEventListener('click', () => app.toggle());
   $('step').addEventListener('click', () => {
@@ -60,12 +136,34 @@ export function mountControls(app: App, startRun: (config: RunConfig) => void): 
     app.stepOnce();
   });
   speed.addEventListener('input', () => app.setSpeed(sliderToSpeed(Number(speed.value))));
-  mode.addEventListener('change', () => app.setMode(mode.value as GrowthMode));
+  for (const b of mode.querySelectorAll<HTMLButtonElement>('button')) {
+    b.addEventListener('click', () => app.setMode(b.dataset.value as GrowthMode));
+  }
+  for (const b of tool.querySelectorAll<HTMLButtonElement>('button')) {
+    b.addEventListener('click', () => setTool(b.dataset.value as Tool));
+  }
+  for (const [id, key] of rules) {
+    const el = $<HTMLInputElement>(id);
+    el.addEventListener('change', () => {
+      app.setSettings({ [key]: el.checked });
+      if (key === 'consume') app.notify?.('Consume takes effect when you restart the run.');
+    });
+  }
   $('reseed').addEventListener('click', reseed);
   $('restart').addEventListener('click', restart);
+  $('undo').addEventListener('click', undo);
+  $('clear').addEventListener('click', () => {
+    app.clearGrid();
+    setTool('draw');
+  });
   $('zoom-in').addEventListener('click', () => app.renderer.zoomCenter(1.25));
   $('zoom-out').addEventListener('click', () => app.renderer.zoomCenter(0.8));
   $('fit').addEventListener('click', () => app.renderer.fit());
+  $('toggle-panel').addEventListener('click', togglePanel);
+  nodesBtn.addEventListener('click', () => {
+    ui.overlay.showNodes = !ui.overlay.showNodes;
+    ui.emit();
+  });
   $('export').addEventListener('click', async () => {
     const step = app.sim.stepCount;
     const blob = await app.toBlob({ cropToPattern: crop.checked });
@@ -75,7 +173,13 @@ export function mountControls(app: App, startRun: (config: RunConfig) => void): 
   // Keyboard shortcuts (ignored while typing in a field).
   window.addEventListener('keydown', (e) => {
     const t = e.target as HTMLElement;
-    if (t.matches('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (t.matches('input:not([type=range]):not([type=checkbox]), select, textarea')) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'z') {
+      undo();
+      e.preventDefault();
+      return;
+    }
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     switch (e.key) {
       case ' ': app.toggle(); break;
       case 's': case 'S': case '.': app.pause(); app.stepOnce(); break;
@@ -83,6 +187,16 @@ export function mountControls(app: App, startRun: (config: RunConfig) => void): 
       case 'f': case 'F': app.renderer.fit(); break;
       case '+': case '=': app.renderer.zoomCenter(1.25); break;
       case '-': case '_': app.renderer.zoomCenter(0.8); break;
+      case 'd': case 'D': setTool(ui.tool === 'draw' ? 'pan' : 'draw'); break;
+      case 'v': case 'V': setTool('pan'); break;
+      case 'g': case 'G': ui.overlay.showNodes = !ui.overlay.showNodes; ui.emit(); break;
+      case '[': togglePanel(); break;
+      case 'Escape':
+        if (!ui.overlay.anchor) return;
+        ui.overlay.anchor = null;
+        ui.overlay.mirrors = [];
+        ui.emit();
+        break;
       default: return;
     }
     e.preventDefault();
@@ -98,42 +212,150 @@ export function mountControls(app: App, startRun: (config: RunConfig) => void): 
       lastSim = app.sim;
       syncInputsFromConfig();
     }
-    play.textContent = app.isRunning() ? 'Pause' : 'Play';
+    const running = app.isRunning();
+    playLabel.textContent = running ? 'Pause' : 'Play';
+    playIcon.textContent = running ? '❚❚' : '▶';
     speedOut.textContent = `${formatSpeed(app.speed)} steps/s`;
-    statStep.textContent = String(app.sim.stepCount);
-    statLines.textContent = String(app.renderer.lineCount);
-    statDirty.textContent = String(app.renderer.lastDirtyCells);
+    for (const b of mode.querySelectorAll<HTMLButtonElement>('button')) {
+      b.setAttribute('aria-checked', String(b.dataset.value === app.sim.mode));
+    }
+    for (const [id, key] of rules) $<HTMLInputElement>(id).checked = Boolean(app.sim.settings[key]);
+    statStep.textContent = app.sim.stepCount.toLocaleString();
+    statLines.textContent = app.renderer.lineCount.toLocaleString();
+    statDirty.textContent = app.renderer.lastDirtyCells.toLocaleString();
+    undoBtn.disabled = !app.canUndo;
+    editedNote.hidden = !app.edited;
   };
   app.onChange(refresh);
+
+  const refreshUi = () => {
+    for (const b of tool.querySelectorAll<HTMLButtonElement>('button')) {
+      b.setAttribute('aria-checked', String(b.dataset.value === ui.tool));
+    }
+    nodesBtn.setAttribute('aria-pressed', String(ui.overlay.showNodes));
+    app.renderer.canvas.classList.toggle('draw', ui.tool === 'draw');
+    app.renderer.invalidateView();
+  };
+  ui.onChange(refreshUi);
+
+  // Zoom readout, updated after each present.
+  const renderer = app.renderer;
+  const prevOverlay = renderer.overlay;
+  renderer.overlay = (ctx) => {
+    prevOverlay?.(ctx);
+    const px = renderer.cellPitch * renderer.view.scale;
+    zoomLabel.textContent = `${px < 10 ? px.toFixed(1) : Math.round(px)} px`;
+  };
+
+  // Keep fitted grids clear of the floating toolbar and HUD.
+  app.renderer.fitInsets = { top: 60, right: 0, bottom: 52, left: 0 };
 
   speed.value = String(Math.round(speedToSlider(app.speed)));
   syncInputsFromConfig();
   refresh();
+  refreshUi();
 }
 
-/** Mouse/touch: drag to pan, wheel or pinch to zoom, double-click to fit. */
-export function mountCanvasInput(app: App): void {
+/** Line settings for drawn lines, read from the Draw card. */
+function brushInfo(): { info: LineInfo; symmetry: Symmetry } {
+  const color = Number.parseInt($<HTMLInputElement>('brush-color').value.slice(1), 16) || 0;
+  return {
+    info: {
+      startHealth: clampInt($<HTMLInputElement>('brush-health').value, 1, 100000, 50),
+      reproductionClock: clampInt($<HTMLInputElement>('brush-clock').value, 1, 100000, 1),
+      mutationPercentage: clampInt($<HTMLInputElement>('brush-mutation').value, 0, 20000, 0),
+      color,
+      edge: false,
+    },
+    symmetry: Number($<HTMLSelectElement>('brush-symmetry').value) as Symmetry,
+  };
+}
+
+/**
+ * Mouse/touch on the canvas.
+ * Pan tool: drag to pan. Draw tool: click a node, then click or drag through
+ * neighbours to lay lines (right or middle drag pans). Both: wheel or pinch
+ * zooms, double-click fits (pan tool).
+ */
+export function mountCanvasInput(app: App, ui: UiState): void {
   const canvas = app.renderer.canvas;
   const r = app.renderer;
   const cellOut = $('stat-cell');
   const pointers = new Map<number, { x: number; y: number }>();
   let pinchDist = 0;
+  /** Pointer that is drawing (left button in draw mode). */
+  let drawPointer: number | null = null;
+  let strokeEdits = 0;
+  let pressedOnAnchor = false;
+  let movedSincePress = false;
+
+  r.overlay = (ctx) => drawOverlay(ctx, r, ui.overlay, DEFAULT_OVERLAY_COLORS);
 
   const local = (e: { clientX: number; clientY: number }) => {
     const rect = canvas.getBoundingClientRect();
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   };
 
+  const setAnchor = (c: Cell | null) => {
+    ui.overlay.anchor = c;
+    ui.overlay.mirrors = c ? app.mirrorsOf(c, brushInfo().symmetry).slice(1) : [];
+    r.invalidateView();
+  };
+
+  /** Lay lines from the anchor toward `target`, one neighbour at a time. */
+  const drawTo = (target: Cell) => {
+    if (!ui.overlay.anchor) return;
+    let a: Cell = ui.overlay.anchor;
+    const { info, symmetry } = brushInfo();
+    while (a.row !== target.row || a.col !== target.col) {
+      const next: Cell = { row: a.row + Math.sign(target.row - a.row), col: a.col + Math.sign(target.col - a.col) };
+      if (strokeEdits === 0) app.beginEdit();
+      strokeEdits++;
+      app.drawLine(a, next, info, symmetry);
+      a = next;
+    }
+    setAnchor(a);
+  };
+
+  canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
-    pointers.set(e.pointerId, local(e));
+    const p = local(e);
+    if (ui.tool === 'draw' && e.button === 0 && pointers.size === 0) {
+      const cell = r.cellAt(p.x, p.y);
+      if (!cell) return;
+      drawPointer = e.pointerId;
+      strokeEdits = 0;
+      movedSincePress = false;
+      const a = ui.overlay.anchor;
+      pressedOnAnchor = !!a && a.row === cell.row && a.col === cell.col;
+      if (a && !pressedOnAnchor && isNeighbour(a, cell)) drawTo(cell);
+      else if (!pressedOnAnchor) setAnchor(cell);
+      return;
+    }
+    pointers.set(e.pointerId, p);
     canvas.classList.add('dragging');
     if (pointers.size === 2) pinchDist = distance([...pointers.values()]);
   });
+
   canvas.addEventListener('pointermove', (e) => {
     const p = local(e);
     const cell = r.cellAt(p.x, p.y);
-    cellOut.textContent = cell ? `(${cell.col}, ${cell.row})` : '–';
+    cellOut.textContent = cell ? `${cell.col}, ${cell.row}` : '–';
+    const h = ui.overlay.hover;
+    if ((h?.row !== cell?.row || h?.col !== cell?.col) && (ui.tool === 'draw' || ui.overlay.showNodes)) {
+      ui.overlay.hover = cell;
+      r.invalidateView();
+    }
+    if (e.pointerId === drawPointer) {
+      const a = ui.overlay.anchor;
+      if (cell && a && (cell.row !== a.row || cell.col !== a.col)) {
+        movedSincePress = true;
+        drawTo(cell);
+      }
+      return;
+    }
     const prev = pointers.get(e.pointerId);
     if (!prev) return;
     pointers.set(e.pointerId, p);
@@ -148,13 +370,25 @@ export function mountCanvasInput(app: App): void {
     }
   });
   const end = (e: PointerEvent) => {
+    if (e.pointerId === drawPointer) {
+      drawPointer = null;
+      // Clicking the start node again without drawing ends the chain.
+      if (pressedOnAnchor && !movedSincePress) setAnchor(null);
+      return;
+    }
     pointers.delete(e.pointerId);
     if (pointers.size < 2) pinchDist = 0;
     if (pointers.size === 0) canvas.classList.remove('dragging');
   };
   canvas.addEventListener('pointerup', end);
   canvas.addEventListener('pointercancel', end);
-  canvas.addEventListener('pointerleave', () => (cellOut.textContent = '–'));
+  canvas.addEventListener('pointerleave', () => {
+    cellOut.textContent = '–';
+    if (ui.overlay.hover) {
+      ui.overlay.hover = null;
+      r.invalidateView();
+    }
+  });
   canvas.addEventListener(
     'wheel',
     (e) => {
@@ -166,8 +400,21 @@ export function mountCanvasInput(app: App): void {
     },
     { passive: false },
   );
-  canvas.addEventListener('dblclick', () => r.fit());
+  canvas.addEventListener('dblclick', () => {
+    if (ui.tool === 'pan') r.fit();
+  });
+  // Symmetry changes move the mirror markers.
+  $('brush-symmetry').addEventListener('change', () => setAnchor(ui.overlay.anchor));
+  // A new run or undo invalidates the anchor if it fell off the grid.
+  app.onChange(() => {
+    const a = ui.overlay.anchor;
+    if (a && (a.row >= app.sim.rows || a.col >= app.sim.cols)) setAnchor(null);
+  });
   new ResizeObserver(() => r.invalidateView()).observe(canvas);
+}
+
+function isNeighbour(a: Cell, b: Cell): boolean {
+  return Math.max(Math.abs(a.row - b.row), Math.abs(a.col - b.col)) === 1;
 }
 
 function distance(pts: { x: number; y: number }[]): number {

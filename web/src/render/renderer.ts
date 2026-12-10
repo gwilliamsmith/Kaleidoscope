@@ -43,6 +43,13 @@ export class Renderer {
   private pitch = 8;
   private lineWidth = 1.5;
   background = '#ffffff';
+  /** Colour around the grid on screen (the "table" the pattern sits on). */
+  stageColor = '#e9e9ee';
+  /**
+   * Drawn on top of the blitted pattern each present, in CSS pixels
+   * (grid nodes, hover and draw-mode highlights; see overlay.ts).
+   */
+  overlay?: (ctx: CanvasRenderingContext2D) => void;
 
   /** Renderer-side index of live lines, rebuilt from diffs. */
   private readonly lines = new Map<number, LineView>();
@@ -77,6 +84,26 @@ export class Renderer {
 
   get worldHeight(): number {
     return this.rows * this.pitch;
+  }
+
+  /** World pixels per cell. */
+  get cellPitch(): number {
+    return this.pitch;
+  }
+
+  get gridRows(): number {
+    return this.rows;
+  }
+
+  get gridCols(): number {
+    return this.cols;
+  }
+
+  /** Screen (CSS px) centre of a grid node. */
+  nodeToScreen(row: number, col: number): { x: number; y: number } {
+    const { scale, x, y } = this.view;
+    const half = this.pitch / 2;
+    return { x: x + (col * this.pitch + half) * scale, y: y + (row * this.pitch + half) * scale };
   }
 
   get lineCount(): number {
@@ -146,13 +173,17 @@ export class Renderer {
       canvas.height = h;
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#e9e9ee';
+    ctx.fillStyle = this.stageColor;
     ctx.fillRect(0, 0, w, h);
     const { scale, x, y } = this.view;
     // Crisp pixels when zoomed in, smooth when zoomed out.
     ctx.imageSmoothingEnabled = scale * dpr < 1;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.world, x * dpr, y * dpr, this.worldWidth * scale * dpr, this.worldHeight * scale * dpr);
+    if (this.overlay) {
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this.overlay(ctx);
+    }
   }
 
   invalidateView(): void {
@@ -161,19 +192,21 @@ export class Renderer {
 
   // ------------------------------------------------------------- zoom & pan
 
+  /** Extra space (CSS px) fit() keeps clear, e.g. for toolbars floating over the canvas. */
+  fitInsets = { top: 0, right: 0, bottom: 0, left: 0 };
+
   fit(): void {
     const cw = this.canvas.clientWidth || 800;
     const ch = this.canvas.clientHeight || 600;
     const margin = 16;
-    const scale = clamp(
-      Math.min((cw - margin * 2) / this.worldWidth, (ch - margin * 2) / this.worldHeight),
-      MIN_SCALE,
-      MAX_SCALE,
-    );
+    const ins = this.fitInsets;
+    const aw = cw - ins.left - ins.right - margin * 2;
+    const ah = ch - ins.top - ins.bottom - margin * 2;
+    const scale = clamp(Math.min(aw / this.worldWidth, ah / this.worldHeight), MIN_SCALE, MAX_SCALE);
     this.view = {
       scale,
-      x: (cw - this.worldWidth * scale) / 2,
-      y: (ch - this.worldHeight * scale) / 2,
+      x: ins.left + margin + (aw - this.worldWidth * scale) / 2,
+      y: ins.top + margin + (ah - this.worldHeight * scale) / 2,
     };
     this.needsPresent = true;
   }

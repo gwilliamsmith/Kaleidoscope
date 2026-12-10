@@ -4,7 +4,7 @@
 import { DEFAULT_SETTINGS, Simulation, type SimSettings } from '@kaleidoscope/core';
 
 export { Simulation, DEFAULT_SETTINGS };
-export type { GrowthMode, LineView, SeedCount, SimSettings, SimSnapshot, StepDiff } from '@kaleidoscope/core';
+export type { GrowthMode, LineInfo, LineView, SeedCount, SimSettings, SimSnapshot, StepDiff } from '@kaleidoscope/core';
 
 export const GROWTH_MODES = ['regular', 'mutation', 'depth', 'growth'] as const;
 
