@@ -1,0 +1,39 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-size: 14px;
+  --panel: #fafafb;
+  --border: #dcdce2;
+  --accent: #3a5bd9;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+.layout { display: flex; height: 100vh; }
+.panel {
+  width: 260px; flex: none; overflow-y: auto; padding: 16px;
+  background: var(--panel); border-right: 1px solid var(--border);
+}
+.stage { flex: 1; position: relative; min-width: 0; }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+#canvas.dragging { cursor: grabbing; }
+h1 { font-size: 18px; margin: 0 0 8px; }
+h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: #666; margin: 0 0 8px; }
+.group { border-top: 1px solid var(--border); padding: 12px 0; display: flex; flex-direction: column; gap: 8px; }
+.row { display: flex; gap: 8px; align-items: flex-end; }
+.row > button { flex: 1; }
+.field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #444; min-width: 0; }
+.field.grow { flex: 1; }
+.field input[type=number] { width: 100%; }
+.check { display: flex; gap: 6px; align-items: center; font-size: 13px; }
+button, select, input[type=number] {
+  font: inherit; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; background: #fff;
+}
+button { cursor: pointer; }
+button:hover { border-color: #b8b8c4; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.stats { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12px; margin: 12px 0 0; color: #555; }
+.stats dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+@media (max-width: 700px) {
+  .layout { flex-direction: column-reverse; }
+  .panel { width: auto; max-height: 45vh; border-right: 0; border-top: 1px solid var(--border); }
+}

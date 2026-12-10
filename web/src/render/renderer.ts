@@ -1,0 +1,404 @@
+/**
+ * Canvas 2D renderer.
+ *
+ * The pattern is drawn once into an offscreen "world" canvas (one cell = `pitch`
+ * world pixels). After each step only the cells touched by the StepDiff are
+ * redrawn there: each dirty cell's box is cleared and every line that can reach
+ * it (lines incident to the cell or its 8 neighbours) is redrawn in id order,
+ * so the result matches a full redraw pixel for pixel (see drawDirty).
+ *
+ * The on-screen canvas just blits the world canvas with the current zoom/pan,
+ * and only when something changed.
+ */
+import type { LineView, Simulation, StepDiff } from '../sim';
+
+export interface View {
+  /** Screen CSS pixels per world pixel. */
+  scale: number;
+  /** Screen CSS pixel position of the world origin. */
+  x: number;
+  y: number;
+}
+
+const MAX_WORLD_PX = 4096;
+const MIN_SCALE = 0.05;
+const MAX_SCALE = 40;
+/** Dirty cells are redrawn in square tiles of this many cells. */
+const TILE = 8;
+/** Scratch margin in cells around a tile; see drawDirty(). */
+const MARGIN = 2;
+
+export class Renderer {
+  readonly canvas: HTMLCanvasElement;
+  private readonly ctx: CanvasRenderingContext2D;
+  private readonly world: HTMLCanvasElement;
+  private readonly wctx: CanvasRenderingContext2D;
+  /** Scratch canvas for dirty-cell redraws, see drawDirty(). */
+  private readonly scratch: HTMLCanvasElement;
+  private readonly sctx: CanvasRenderingContext2D;
+
+  private rows = 0;
+  private cols = 0;
+  /** World pixels per cell. */
+  private pitch = 8;
+  private lineWidth = 1.5;
+  background = '#ffffff';
+
+  /** Renderer-side index of live lines, rebuilt from diffs. */
+  private readonly lines = new Map<number, LineView>();
+  private cellLines: LineView[][] = [];
+
+  private readonly dirty = new Set<number>();
+  private needsFullRedraw = true;
+  private needsPresent = true;
+
+  view: View = { scale: 1, x: 0, y: 0 };
+  /** Stats for the HUD. */
+  lastDirtyCells = 0;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) throw new Error('Canvas 2D not supported');
+    this.ctx = ctx;
+    this.world = document.createElement('canvas');
+    const wctx = this.world.getContext('2d', { alpha: false });
+    if (!wctx) throw new Error('Canvas 2D not supported');
+    this.wctx = wctx;
+    this.scratch = document.createElement('canvas');
+    const sctx = this.scratch.getContext('2d', { alpha: false });
+    if (!sctx) throw new Error('Canvas 2D not supported');
+    this.sctx = sctx;
+  }
+
+  get worldWidth(): number {
+    return this.cols * this.pitch;
+  }
+
+  get worldHeight(): number {
+    return this.rows * this.pitch;
+  }
+
+  get lineCount(): number {
+    return this.lines.size;
+  }
+
+  /** Load a fresh simulation: rebuild the index and redraw everything. */
+  attach(sim: Simulation): void {
+    const { rows, cols } = sim;
+    const sizeChanged = rows !== this.rows || cols !== this.cols;
+    this.rows = rows;
+    this.cols = cols;
+    // Guess: 8 px per cell like the Java default spacing (10) minus the point size, capped so huge grids fit in a canvas.
+    this.pitch = Math.max(2, Math.min(8, Math.floor(MAX_WORLD_PX / Math.max(rows, cols))));
+    this.lineWidth = Math.max(1, this.pitch * 0.2);
+    this.world.width = this.worldWidth;
+    this.world.height = this.worldHeight;
+
+    this.lines.clear();
+    this.cellLines = Array.from({ length: rows * cols }, () => []);
+    for (const l of sim.lines()) this.indexAdd(l);
+
+    this.dirty.clear();
+    this.needsFullRedraw = true;
+    if (sizeChanged) this.fit();
+    this.needsPresent = true;
+  }
+
+  /** Record a step's changes. Drawing happens in flush(). */
+  applyDiff(diff: StepDiff): void {
+    for (const l of diff.removed) {
+      this.indexRemove(l);
+      this.markLine(l);
+    }
+    for (const l of diff.added) {
+      this.indexAdd(l);
+      this.markLine(l);
+    }
+  }
+
+  /** Redraw dirty cells into the world canvas. */
+  flush(): void {
+    const total = this.rows * this.cols;
+    this.lastDirtyCells = this.needsFullRedraw ? total : this.dirty.size;
+    if (this.needsFullRedraw) {
+      this.drawAll();
+    } else if (this.dirty.size > 0) {
+      this.drawDirty();
+    } else {
+      return;
+    }
+    this.needsFullRedraw = false;
+    this.dirty.clear();
+    this.needsPresent = true;
+  }
+
+  /** Blit the world canvas to the screen if anything changed. */
+  present(force = false): void {
+    if (!force && !this.needsPresent) return;
+    this.needsPresent = false;
+    const { canvas, ctx } = this;
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.round(canvas.clientWidth * dpr);
+    const h = Math.round(canvas.clientHeight * dpr);
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = '#e9e9ee';
+    ctx.fillRect(0, 0, w, h);
+    const { scale, x, y } = this.view;
+    // Crisp pixels when zoomed in, smooth when zoomed out.
+    ctx.imageSmoothingEnabled = scale * dpr < 1;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(this.world, x * dpr, y * dpr, this.worldWidth * scale * dpr, this.worldHeight * scale * dpr);
+  }
+
+  invalidateView(): void {
+    this.needsPresent = true;
+  }
+
+  // ------------------------------------------------------------- zoom & pan
+
+  fit(): void {
+    const cw = this.canvas.clientWidth || 800;
+    const ch = this.canvas.clientHeight || 600;
+    const margin = 16;
+    const scale = clamp(
+      Math.min((cw - margin * 2) / this.worldWidth, (ch - margin * 2) / this.worldHeight),
+      MIN_SCALE,
+      MAX_SCALE,
+    );
+    this.view = {
+      scale,
+      x: (cw - this.worldWidth * scale) / 2,
+      y: (ch - this.worldHeight * scale) / 2,
+    };
+    this.needsPresent = true;
+  }
+
+  /** Zoom by `factor` keeping the screen point (sx, sy) fixed. */
+  zoomAt(factor: number, sx: number, sy: number): void {
+    const { scale, x, y } = this.view;
+    const next = clamp(scale * factor, MIN_SCALE, MAX_SCALE);
+    const k = next / scale;
+    this.view = { scale: next, x: sx - (sx - x) * k, y: sy - (sy - y) * k };
+    this.needsPresent = true;
+  }
+
+  zoomCenter(factor: number): void {
+    this.zoomAt(factor, this.canvas.clientWidth / 2, this.canvas.clientHeight / 2);
+  }
+
+  panBy(dx: number, dy: number): void {
+    this.view = { ...this.view, x: this.view.x + dx, y: this.view.y + dy };
+    this.needsPresent = true;
+  }
+
+  /** Grid cell under a screen point, or null. */
+  cellAt(sx: number, sy: number): { row: number; col: number } | null {
+    const wx = (sx - this.view.x) / this.view.scale;
+    const wy = (sy - this.view.y) / this.view.scale;
+    const col = Math.floor(wx / this.pitch);
+    const row = Math.floor(wy / this.pitch);
+    if (row < 0 || col < 0 || row >= this.rows || col >= this.cols) return null;
+    return { row, col };
+  }
+
+  // ----------------------------------------------------------------- export
+
+  /**
+   * PNG at world resolution (`scale` multiplies it).
+   *
+   * Default: the grid from the first node to the last, like the Java
+   * Canvas.produceTrimmedImage (no window margins or HUD text).
+   * With `cropToPattern`: only the area the growth covers (border lines
+   * ignored), plus a one-cell margin.
+   *
+   * The pixels are copied synchronously; only PNG encoding is async, so the
+   * image is of the current step even if the sim keeps running.
+   */
+  toBlob(opts: { cropToPattern?: boolean; scale?: number } = {}): Promise<Blob> {
+    this.flush();
+    const scale = opts.scale ?? 1;
+    const p = this.pitch;
+    const half = Math.floor(p / 2);
+    let sx = half;
+    let sy = half;
+    let sw = this.worldWidth - p;
+    let sh = this.worldHeight - p;
+    if (opts.cropToPattern) {
+      const b = this.bounds();
+      if (b) {
+        sx = Math.max(0, (b.minCol - 1) * p);
+        sy = Math.max(0, (b.minRow - 1) * p);
+        sw = Math.min(this.worldWidth, (b.maxCol + 2) * p) - sx;
+        sh = Math.min(this.worldHeight, (b.maxRow + 2) * p) - sy;
+      }
+    }
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, Math.round(sw * scale));
+    out.height = Math.max(1, Math.round(sh * scale));
+    const octx = out.getContext('2d');
+    if (!octx) throw new Error('Canvas 2D not supported');
+    octx.imageSmoothingEnabled = false;
+    octx.drawImage(this.world, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    return new Promise((resolve, reject) =>
+      out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encode failed'))), 'image/png'),
+    );
+  }
+
+  /** Bounding box (in cells) of all non-border lines, or null if there are none. */
+  bounds(): { minRow: number; minCol: number; maxRow: number; maxCol: number } | null {
+    let minRow = Infinity;
+    let minCol = Infinity;
+    let maxRow = -Infinity;
+    let maxCol = -Infinity;
+    const grow = (r: number, c: number) => {
+      if (r < minRow) minRow = r;
+      if (r > maxRow) maxRow = r;
+      if (c < minCol) minCol = c;
+      if (c > maxCol) maxCol = c;
+    };
+    for (const l of this.lines.values()) {
+      if (l.edge) continue;
+      grow(l.fromRow, l.fromCol);
+      grow(l.toRow, l.toCol);
+    }
+    return minRow === Infinity ? null : { minRow, minCol, maxRow, maxCol };
+  }
+
+  // -------------------------------------------------------------- internals
+
+  private indexAdd(l: LineView): void {
+    const copy = { ...l };
+    this.lines.set(l.id, copy);
+    this.cellLines[l.fromRow * this.cols + l.fromCol].push(copy);
+    this.cellLines[l.toRow * this.cols + l.toCol].push(copy);
+  }
+
+  private indexRemove(l: LineView): void {
+    const existing = this.lines.get(l.id);
+    if (!existing) return;
+    this.lines.delete(l.id);
+    for (const cell of [l.fromRow * this.cols + l.fromCol, l.toRow * this.cols + l.toCol]) {
+      const list = this.cellLines[cell];
+      const i = list.indexOf(existing);
+      if (i >= 0) list.splice(i, 1);
+    }
+  }
+
+  /** A line touches the boxes of both endpoints, and a diagonal also grazes the two corner-sharing cells. */
+  private markLine(l: LineView): void {
+    const c = this.cols;
+    this.dirty.add(l.fromRow * c + l.fromCol);
+    this.dirty.add(l.toRow * c + l.toCol);
+    if (l.fromRow !== l.toRow && l.fromCol !== l.toCol) {
+      this.dirty.add(l.fromRow * c + l.toCol);
+      this.dirty.add(l.toRow * c + l.fromCol);
+    }
+  }
+
+  /** Full redraw uses the same tile path as incremental redraws, so the two always agree. */
+  private drawAll(): void {
+    const tilesAcross = Math.ceil(this.cols / TILE);
+    const tilesDown = Math.ceil(this.rows / TILE);
+    const all = new Set<number>();
+    for (let t = 0; t < tilesAcross * tilesDown; t++) all.add(t);
+    this.drawTiles(all);
+  }
+
+  private drawDirty(): void {
+    const c = this.cols;
+    const tilesAcross = Math.ceil(c / TILE);
+    const tiles = new Set<number>();
+    for (const cell of this.dirty) {
+      tiles.add(Math.floor(Math.floor(cell / c) / TILE) * tilesAcross + Math.floor((cell % c) / TILE));
+    }
+    this.drawTiles(tiles);
+  }
+
+  /**
+   * Redraw whole TILE x TILE cell tiles. Each tile is drawn into a scratch
+   * canvas with every line that can reach it (lines incident to the tile or
+   * the one-cell ring around it), then copied into the world canvas.
+   *
+   * Why not just clip in the world canvas: Chromium anti-aliases clipped
+   * strokes (and strokes on different canvases) slightly differently, so a
+   * clipped redraw left faint seams. Drawing every tile, in full redraws too,
+   * through this one path makes the result depend only on the tile's lines,
+   * so incremental frames match a full redraw exactly. The two-cell margin
+   * keeps lines off the scratch canvas edge.
+   */
+  private drawTiles(tiles: Iterable<number>): void {
+    const p = this.pitch;
+    const c = this.cols;
+    const tilesAcross = Math.ceil(c / TILE);
+    const size = (TILE + 2 * MARGIN) * p;
+    if (this.scratch.width !== size) {
+      this.scratch.width = size;
+      this.scratch.height = size;
+    }
+    const s = this.sctx;
+    const seen = new Set<number>();
+    const nearby: LineView[] = [];
+    this.wctx.imageSmoothingEnabled = false;
+    for (const tile of tiles) {
+      const row0 = Math.floor(tile / tilesAcross) * TILE;
+      const col0 = (tile % tilesAcross) * TILE;
+      const row1 = Math.min(this.rows, row0 + TILE);
+      const col1 = Math.min(c, col0 + TILE);
+      seen.clear();
+      nearby.length = 0;
+      for (let r = Math.max(0, row0 - 1); r < Math.min(this.rows, row1 + 1); r++) {
+        for (let cc = Math.max(0, col0 - 1); cc < Math.min(c, col1 + 1); cc++) {
+          for (const l of this.cellLines[r * c + cc]) {
+            if (!seen.has(l.id)) {
+              seen.add(l.id);
+              nearby.push(l);
+            }
+          }
+        }
+      }
+      nearby.sort(drawOrder);
+      s.setTransform(1, 0, 0, 1, 0, 0);
+      s.fillStyle = this.background;
+      s.fillRect(0, 0, size, size);
+      s.setTransform(1, 0, 0, 1, (MARGIN - col0) * p, (MARGIN - row0) * p);
+      this.strokeLines(s, nearby);
+      const w = (col1 - col0) * p;
+      const h = (row1 - row0) * p;
+      this.wctx.drawImage(this.scratch, MARGIN * p, MARGIN * p, w, h, col0 * p, row0 * p, w, h);
+    }
+  }
+
+  private strokeLines(g: CanvasRenderingContext2D, lines: readonly LineView[]): void {
+    const half = this.pitch / 2;
+    const p = this.pitch;
+    g.lineWidth = this.lineWidth;
+    g.lineCap = 'round';
+    // One stroke per line (not batched) so a dirty-cell redraw composites
+    // exactly like a full redraw.
+    for (const l of lines) {
+      g.strokeStyle = hex(l.color);
+      g.beginPath();
+      g.moveTo(l.fromCol * p + half, l.fromRow * p + half);
+      g.lineTo(l.toCol * p + half, l.toRow * p + half);
+      g.stroke();
+    }
+  }
+}
+
+/** Java draws the grid border ("edge") lines after everything else; otherwise oldest first. */
+function drawOrder(a: LineView, b: LineView): number {
+  return Number(a.edge) - Number(b.edge) || a.id - b.id;
+}
+
+function hex(color: number): string {
+  return '#' + (color & 0xffffff).toString(16).padStart(6, '0');
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}

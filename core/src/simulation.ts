@@ -1,0 +1,980 @@
+/**
+ * Headless port of graphvisualizer.Graph / GraphNode / GraphTuple.
+ *
+ * Every Java GraphNode keeps an ordered ArrayList of directed GraphTuples ("halves").
+ * Each undirected line is two halves with their own health, clock and depth index,
+ * and the order matters (a node's parent line is its first half). Nodes are adjacent
+ * to at most 8 others, so halves live in fixed 8-slot blocks per node in typed arrays
+ * (struct-of-arrays). Removing a half shifts the later ones down, like ArrayList.remove.
+ *
+ * Comments marked "Java:" point at the original behaviour being reproduced, including
+ * its quirks. Comments marked "Divergence:" are the places this port deliberately differs.
+ */
+import { JavaRandom } from './javaRandom.js';
+import {
+  DEFAULT_SETTINGS,
+  type GrowthMode,
+  type HalfTuple,
+  type LineInfo,
+  type LineView,
+  type NodeKind,
+  type SeedCount,
+  type SimConfig,
+  type SimSettings,
+  type SimSnapshot,
+  type StepDiff,
+} from './types.js';
+
+const MAX_DEGREE = 8;
+export const MUTATION_DIVISOR = 20000;
+const VALID_DEPTH_INTERVALS = [1, 3, 5, 15, 17, 51, 85, 255];
+
+const FLAG_EDGE = 1;
+const FLAG_REDUNDANT = 2;
+const FLAG_PRIMARY = 4;
+
+const BLACK = 0x000000;
+const RED = 0xff0000;
+
+interface Gti {
+  startHealth: number;
+  color: number;
+  mutationPercentage: number;
+  reproductionClock: number;
+  edge: boolean;
+  family: number;
+  depthColorIndex: number;
+}
+
+function toGti(info: LineInfo): Gti {
+  return {
+    startHealth: info.startHealth | 0,
+    color: info.color & 0xffffff,
+    mutationPercentage: info.mutationPercentage | 0,
+    reproductionClock: info.reproductionClock | 0,
+    edge: info.edge ?? false,
+    family: info.family ?? 0,
+    depthColorIndex: info.depthColorIndex ?? 0,
+  };
+}
+
+function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSettings): SimSettings {
+  const out: SimSettings = { ...base, ...s, seedCounts: [...(s?.seedCounts ?? base.seedCounts)] };
+  if (!VALID_DEPTH_INTERVALS.includes(out.depthColorInterval)) {
+    throw new RangeError(`depthColorInterval must be a factor of 255, got ${out.depthColorInterval}`);
+  }
+  return out;
+}
+
+export class Simulation {
+  readonly rows: number;
+  readonly cols: number;
+  /** The simulation's only randomness source. Exposed so callers (e.g. scheduler events) stay deterministic. */
+  readonly rng: JavaRandom;
+
+  private _settings: SimSettings;
+  private _stepCount = 0;
+  private _noNewGrowth = false;
+  private _nodesWhite = false;
+  private familyCount = 0;
+  private seeded = false;
+  private nextLineId = 1;
+
+  // Per node
+  private readonly deg: Uint8Array;
+  private readonly food: Int32Array;
+  private readonly regenRate: Int32Array;
+
+  // Per half (node * 8 + k)
+  private readonly to: Int32Array;
+  private readonly health: Int32Array;
+  private readonly startHealth: Int32Array;
+  private readonly reproClock: Int32Array;
+  private readonly startReproClock: Int32Array;
+  private readonly mutatePct: Int32Array;
+  private readonly family: Int32Array;
+  private readonly depthIdx: Int32Array;
+  private readonly color: Uint32Array;
+  private readonly flags: Uint8Array;
+  private readonly curveDir: Int8Array;
+  private readonly curveSev: Float64Array;
+  private readonly lineId: Int32Array;
+
+  private diff: StepDiff | null = null;
+
+  private constructor(rows: number, cols: number, rng: JavaRandom, settings: SimSettings) {
+    if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 3 || cols < 3) {
+      throw new RangeError(`grid must be at least 3x3, got ${rows}x${cols}`);
+    }
+    this.rows = rows;
+    this.cols = cols;
+    this.rng = rng;
+    this._settings = settings;
+    const n = rows * cols;
+    const h = n * MAX_DEGREE;
+    this.deg = new Uint8Array(n);
+    this.food = new Int32Array(n);
+    this.regenRate = new Int32Array(n);
+    this.to = new Int32Array(h);
+    this.health = new Int32Array(h);
+    this.startHealth = new Int32Array(h);
+    this.reproClock = new Int32Array(h);
+    this.startReproClock = new Int32Array(h);
+    this.mutatePct = new Int32Array(h);
+    this.family = new Int32Array(h);
+    this.depthIdx = new Int32Array(h);
+    this.color = new Uint32Array(h);
+    this.flags = new Uint8Array(h);
+    this.curveDir = new Int8Array(h);
+    this.curveSev = new Float64Array(h);
+    this.lineId = new Int32Array(h);
+  }
+
+  /**
+   * Java: new Graph(...) + initializeGrid(). Builds the grid and its border lines.
+   * Does not seed; call {@link refreshSeed} for that.
+   */
+  static create(config: SimConfig): Simulation {
+    const settings = normalizeSettings(config.settings, DEFAULT_SETTINGS);
+    const sim = new Simulation(config.rows, config.cols, new JavaRandom(config.seed), settings);
+    sim.initializeGrid();
+    return sim;
+  }
+
+  // ---------------------------------------------------------------- accessors
+
+  get stepCount(): number {
+    return this._stepCount;
+  }
+  /** True when the last step's buildQueue found nothing to grow (drives auto-capture). */
+  get noNewGrowth(): boolean {
+    return this._noNewGrowth;
+  }
+  /** Java whites out all node colors on refreshSeed; reset() restores the defaults. */
+  get nodesWhite(): boolean {
+    return this._nodesWhite;
+  }
+  get settings(): Readonly<SimSettings> {
+    return this._settings;
+  }
+  get mode(): GrowthMode {
+    return this._settings.mode;
+  }
+
+  setMode(mode: GrowthMode): void {
+    this._settings = { ...this._settings, mode };
+  }
+
+  /** Changes settings mid-run. Note `consume` only affects node food at create() time, as in Java. */
+  setSettings(partial: Partial<SimSettings>): void {
+    this._settings = normalizeSettings(partial, this._settings);
+  }
+
+  index(row: number, col: number): number {
+    return row * this.cols + col;
+  }
+
+  /** Number of lines touching a node. */
+  degree(row: number, col: number): number {
+    return this.deg[this.index(row, col)];
+  }
+
+  foodAt(row: number, col: number): number {
+    return this.food[this.index(row, col)];
+  }
+
+  /** Java Graph.nodeIsEdge / nodeIsMiddle, which decide a node's default color. */
+  nodeKind(row: number, col: number): NodeKind {
+    if (row === Math.trunc(this.rows / 2) || col === Math.trunc(this.cols / 2)) return 'middle';
+    if (this.isBorder(this.index(row, col))) return 'edge';
+    return 'default';
+  }
+
+  /** Every undirected line, border lines included. */
+  *lines(): IterableIterator<LineView> {
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      const d = this.deg[node];
+      for (let k = 0; k < d; k++) {
+        const s = node * MAX_DEGREE + k;
+        if (this.flags[s] & FLAG_PRIMARY) yield this.view(node, s);
+      }
+    }
+  }
+
+  lineCount(): number {
+    let c = 0;
+    for (const _ of this.lines()) c++;
+    return c;
+  }
+
+  // ---------------------------------------------------------------- stepping
+
+  /** Java Graph.takeStep() (without the scheduler, which lives outside the core). */
+  step(): StepDiff {
+    const diff: StepDiff = { added: [], removed: [], noNewGrowth: false };
+    this.diff = diff;
+    try {
+      this.stepForward();
+      this._stepCount++;
+    } finally {
+      this.diff = null;
+    }
+    diff.noNewGrowth = this._noNewGrowth;
+    if (diff.added.length && diff.removed.length) {
+      // A line born and killed in the same step (startHealth 0) is dropped from both lists.
+      const removedIds = new Set(diff.removed.map((l) => l.id));
+      const addedIds = new Set(diff.added.map((l) => l.id));
+      diff.added = diff.added.filter((l) => !removedIds.has(l.id));
+      diff.removed = diff.removed.filter((l) => !addedIds.has(l.id));
+    }
+    return diff;
+  }
+
+  private stepForward(): void {
+    const queue = this.buildQueue();
+    const mode = this._settings.mode;
+    for (const node of queue) {
+      switch (mode) {
+        case 'regular':
+          this.regularStep(node);
+          break;
+        case 'mutation':
+          this.mutation(node);
+          break;
+        case 'depth':
+          this.depthStep(node);
+          break;
+        case 'growth':
+          this.growthStep(node);
+          break;
+      }
+    }
+    if (this._settings.trim) this.decayConnections();
+    if (this._settings.consume || mode === 'growth') this.eat();
+  }
+
+  /** Java buildQueue: every node with exactly one line, in row-major order. */
+  private buildQueue(): number[] {
+    const out: number[] = [];
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) if (this.deg[node] === 1) out.push(node);
+    this._noNewGrowth = out.length === 0;
+    return out;
+  }
+
+  private mutation(node: number): void {
+    const p = node * MAX_DEGREE;
+    if (this.rng.nextInt(MUTATION_DIVISOR) + 1 <= this.mutatePct[p]) this.mutateStep(node);
+    else this.regularStep(node);
+  }
+
+  private regularStep(node: number): void {
+    const p = node * MAX_DEGREE; // parent line = first half
+    this.reproClock[p]--;
+    if (this.reproClock[p] <= 0 && !this.isEdgeHalf(node, p)) {
+      const gti = this.generateGti(p);
+      this.normalRules(node, gti);
+      this.reproClock[p] = this.startReproClock[p];
+    }
+  }
+
+  private mutateStep(node: number): void {
+    const p = node * MAX_DEGREE;
+    this.reproClock[p]--;
+    // Java: no edge check here, unlike the other modes.
+    if (this.reproClock[p] <= 0) {
+      const gti = this._settings.mode === 'mutation' ? this.generateMutatedGti(p) : this.generateGti(p);
+      this.normalRules(node, gti);
+      this.reproClock[p] = this.startReproClock[p];
+    }
+  }
+
+  private depthStep(node: number): void {
+    const p = node * MAX_DEGREE;
+    this.reproClock[p]--;
+    if (this.reproClock[p] <= 0 && !this.isEdgeHalf(node, p)) {
+      const newColor = this.depthColor(p); // read before generateGti bumps the index
+      const gti = this.generateGti(p);
+      gti.color = newColor;
+      this.normalRules(node, gti);
+      this.reproClock[p] = this.startReproClock[p];
+    }
+  }
+
+  private growthStep(node: number): void {
+    const p = node * MAX_DEGREE;
+    this.reproClock[p]--;
+    if (this.reproClock[p] <= 0 && !this.isEdgeHalf(node, p)) {
+      const targets = this.findAdjacentNodes(node);
+      let next = -1;
+      if (targets.length) {
+        next = targets[0];
+        for (const t of targets) if (this.food[t] > this.food[next]) next = t;
+      }
+      if (next >= 0) this.connectSingle(node, next, this.generateGti(p));
+      // Java: growthStep never resets the reproduction clock, so once a line is
+      // ready it tries to reproduce on every later step.
+    }
+  }
+
+  /** Java Graph.normalRules: grow two children away from the parent line. */
+  private normalRules(start: number, gti: Gti): void {
+    const i = Math.trunc(start / this.cols);
+    const j = start - i * this.cols;
+    const parentTo = this.to[start * MAX_DEGREE];
+    const ti = Math.trunc(parentTo / this.cols);
+    const tj = parentTo - ti * this.cols;
+    const x = j - tj;
+    const y = i - ti;
+    let targets: [number, number][];
+    if (x !== 0 && y !== 0) targets = [[i, j + x], [i + y, j]];
+    else if (x === 0 && y !== 0) targets = [[i + y, j + 1], [i + y, j - 1]];
+    else if (x !== 0) targets = [[i + 1, j + x], [i - 1, j + x]];
+    else return;
+    // Divergence: Java would throw on an out-of-range target. Growing nodes are never
+    // on the border (border nodes always have 2+ lines), so this never triggers.
+    const nodes = targets.map(([r, c]) =>
+      r >= 0 && r < this.rows && c >= 0 && c < this.cols ? this.index(r, c) : -1,
+    );
+    this.connectMulti(start, nodes, gti);
+  }
+
+  /** Java Graph.decayConnections. */
+  private decayConnections(): void {
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      for (let k = 0; k < this.deg[node]; k++) {
+        const s = node * MAX_DEGREE + k;
+        if (!this.isEdgeHalf(node, s)) {
+          this.health[s]--;
+          if (this.health[s] <= 0) {
+            this.disconnect(node, this.to[s]);
+            k--;
+          }
+        }
+      }
+    }
+  }
+
+  /** Java Graph.eat / GraphNode.consume. */
+  private eat(): void {
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      const d = this.deg[node];
+      if (d === 0) continue;
+      for (let k = 0; k < d; k++) {
+        const s = node * MAX_DEGREE + k;
+        if (!this.isEdgeHalf(node, s)) this.food[node]--;
+        if (this.food[node] < 0) this.food[node] = 0;
+        if (this.food[node] >= 1) this.food[node] += this.regenRate[node];
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------- lines
+
+  private generateGti(p: number): Gti {
+    const out: Gti = {
+      startHealth: this.startHealth[p],
+      color: this.color[p],
+      mutationPercentage: this.mutatePct[p],
+      reproductionClock: this.startReproClock[p],
+      edge: false,
+      family: this.family[p],
+      depthColorIndex: 0,
+    };
+    out.depthColorIndex = this.bumpDepthIndex(p);
+    return out;
+  }
+
+  private generateMutatedGti(p: number): Gti {
+    const startHealth = this.mutatedHealth(p);
+    const color = this.mutatedColor(p);
+    return {
+      startHealth,
+      color,
+      mutationPercentage: this.mutatePct[p],
+      reproductionClock: this.startReproClock[p],
+      edge: false,
+      family: this.family[p],
+      depthColorIndex: this.bumpDepthIndex(p),
+    };
+  }
+
+  /** Java: (++depthColorIndex / (255 / INTERVAL) < 6) ? depthColorIndex : 0. The parent's own index keeps counting. */
+  private bumpDepthIndex(p: number): number {
+    const d = ++this.depthIdx[p];
+    return Math.trunc(d / Math.trunc(255 / this._settings.depthColorInterval)) < 6 ? d : 0;
+  }
+
+  private mutatedHealth(p: number): number {
+    const sh = this.startHealth[p];
+    if (!this._settings.mutateHealth || sh <= 1) return sh;
+    let variance = Math.trunc(sh * 0.1);
+    if (variance <= 1) variance = 1;
+    const influence = this.flip(this.rng.nextInt(variance + 1));
+    let h = this.rng.nextBoolean() ? (sh + influence) | 0 : sh;
+    if (h < 0) h = 0;
+    return h;
+  }
+
+  private mutatedColor(p: number): number {
+    const c = this.color[p];
+    if (!this._settings.mutateColor) return c;
+    const ri = this.flip(this.rng.nextInt(51));
+    const gi = this.flip(this.rng.nextInt(51));
+    const bi = this.flip(this.rng.nextInt(51));
+    const r = clamp255(this.rng.nextBoolean() ? ((c >> 16) & 255) + ri : (c >> 16) & 255);
+    const g = clamp255(this.rng.nextBoolean() ? ((c >> 8) & 255) + gi : (c >> 8) & 255);
+    const b = clamp255(this.rng.nextBoolean() ? (c & 255) + bi : c & 255);
+    return (r << 16) | (g << 8) | b;
+  }
+
+  private flip(v: number): number {
+    return this.rng.nextBoolean() ? -v : v;
+  }
+
+  /** Java GraphTuple.getDepthColor: walks the hue wheel by depthColorIndex; black past the last segment. */
+  private depthColor(p: number): number {
+    const interval = this._settings.depthColorInterval;
+    const maxSegments = Math.trunc(255 / interval);
+    const d = this.depthIdx[p];
+    const seg = Math.trunc(d / maxSegments);
+    const v = (d % maxSegments) * interval;
+    let r = 0;
+    let g = 0;
+    let b = 0;
+    switch (seg) {
+      case 0: r = 255; g = v; break;
+      case 1: r = 255 - v; g = 255; break;
+      case 2: g = 255; b = v; break;
+      case 3: g = 255 - v; b = 255; break;
+      case 4: r = v; b = 255; break;
+      case 5: r = 255; b = 255 - v; break;
+    }
+    return (r << 16) | (g << 8) | b;
+  }
+
+  private curve(): [number, number] {
+    // Java GraphTuple.generateCurveDirection / generateCurveSeverity (Math.random() + .1)
+    const dir = this.rng.nextBoolean() ? 1 : 0;
+    const sev = this.rng.nextDouble() + 0.1;
+    return [dir, sev];
+  }
+
+  /** Java Graph.connector(GraphNode, GraphNode[], gti): one curve draw shared by all targets. */
+  private connectMulti(start: number, targets: number[], gti: Gti): void {
+    const [dir, sev] = this.curve();
+    for (const t of targets) {
+      if (t >= 0 && t !== start && this.isAdjacent(start, t)) this.biconnect(start, t, gti, dir, sev);
+    }
+  }
+
+  /** Java Graph.connector(GraphNode, GraphNode, gti): curve drawn only when the nodes are adjacent. */
+  private connectSingle(start: number, target: number, gti: Gti): boolean {
+    if (target !== start && this.isAdjacent(start, target)) {
+      const [dir, sev] = this.curve();
+      return this.biconnect(start, target, gti, dir, sev);
+    }
+    return false;
+  }
+
+  private biconnect(a: number, b: number, gti: Gti, dir: number, sev: number): boolean {
+    const id = this.nextLineId;
+    if (!this.connectHalf(a, b, gti, dir, sev, false, id)) return false;
+    const ok = this.connectHalf(b, a, gti, dir, sev, true, id);
+    this.nextLineId++;
+    if (ok && this.diff) {
+      this.diff.added.push(this.view(a, a * MAX_DEGREE + this.deg[a] - 1));
+    }
+    return ok;
+  }
+
+  private connectHalf(from: number, to: number, gti: Gti, dir: number, sev: number, redundant: boolean, id: number): boolean {
+    if (this.findHalf(from, to) >= 0) return false;
+    const d = this.deg[from];
+    if (d >= MAX_DEGREE) throw new Error('node degree exceeded 8');
+    const s = from * MAX_DEGREE + d;
+    this.to[s] = to;
+    this.health[s] = gti.startHealth;
+    this.startHealth[s] = gti.startHealth;
+    this.reproClock[s] = gti.reproductionClock;
+    this.startReproClock[s] = gti.reproductionClock;
+    this.mutatePct[s] = gti.mutationPercentage;
+    this.family[s] = gti.family;
+    this.depthIdx[s] = gti.depthColorIndex;
+    this.color[s] = gti.color;
+    let f = gti.edge ? FLAG_EDGE : 0;
+    if (!redundant) f |= FLAG_PRIMARY;
+    if (this._settings.curves) {
+      // Java: curve data and the redundant flag are only stored when curves are enabled.
+      this.curveDir[s] = dir;
+      this.curveSev[s] = sev;
+      if (redundant) f |= FLAG_REDUNDANT;
+    } else {
+      this.curveDir[s] = 0;
+      this.curveSev[s] = 0;
+    }
+    this.flags[s] = f;
+    this.lineId[s] = id;
+    this.deg[from] = d + 1;
+    return true;
+  }
+
+  private disconnect(a: number, b: number): void {
+    const ka = this.findHalf(a, b);
+    const kb = this.findHalf(b, a);
+    if (ka < 0 || kb < 0) return;
+    if (this.diff) {
+      const sa = a * MAX_DEGREE + ka;
+      const primary = this.flags[sa] & FLAG_PRIMARY ? this.view(a, sa) : this.view(b, b * MAX_DEGREE + kb);
+      this.diff.removed.push(primary);
+    }
+    this.removeHalf(a, ka);
+    this.removeHalf(b, kb);
+  }
+
+  private removeHalf(node: number, k: number): void {
+    const base = node * MAX_DEGREE;
+    const d = this.deg[node];
+    const from = base + k + 1;
+    const end = base + d;
+    if (from < end) {
+      const target = base + k;
+      this.to.copyWithin(target, from, end);
+      this.health.copyWithin(target, from, end);
+      this.startHealth.copyWithin(target, from, end);
+      this.reproClock.copyWithin(target, from, end);
+      this.startReproClock.copyWithin(target, from, end);
+      this.mutatePct.copyWithin(target, from, end);
+      this.family.copyWithin(target, from, end);
+      this.depthIdx.copyWithin(target, from, end);
+      this.color.copyWithin(target, from, end);
+      this.flags.copyWithin(target, from, end);
+      this.curveDir.copyWithin(target, from, end);
+      this.curveSev.copyWithin(target, from, end);
+      this.lineId.copyWithin(target, from, end);
+    }
+    this.deg[node] = d - 1;
+  }
+
+  private findHalf(from: number, to: number): number {
+    const base = from * MAX_DEGREE;
+    const d = this.deg[from];
+    for (let k = 0; k < d; k++) if (this.to[base + k] === to) return k;
+    return -1;
+  }
+
+  private isAdjacent(a: number, b: number): boolean {
+    const ai = Math.trunc(a / this.cols);
+    const bi = Math.trunc(b / this.cols);
+    const di = Math.abs(ai - bi);
+    const dj = Math.abs(a - ai * this.cols - (b - bi * this.cols));
+    return (di === 1 && dj <= 1) || (di === 0 && dj === 1);
+  }
+
+  private isBorder(node: number): boolean {
+    const i = Math.trunc(node / this.cols);
+    const j = node - i * this.cols;
+    return i === 0 || i === this.rows - 1 || j === 0 || j === this.cols - 1;
+  }
+
+  /** Java GraphTuple.isEdge: flagged as edge, or both ends on the border. */
+  private isEdgeHalf(from: number, s: number): boolean {
+    return (this.flags[s] & FLAG_EDGE) !== 0 || (this.isBorder(from) && this.isBorder(this.to[s]));
+  }
+
+  /** Java Graph.findAdjacentNodes, in its exact order (used by growth mode ties). */
+  private findAdjacentNodes(node: number): number[] {
+    const out: number[] = [];
+    const i = Math.trunc(node / this.cols);
+    const j = node - i * this.cols;
+    const idx = (r: number, c: number) => r * this.cols + c;
+    if (i > 0) {
+      out.push(idx(i - 1, j));
+      if (j > 0) out.push(idx(i - 1, j - 1));
+      if (j < this.cols - 1) out.push(idx(i - 1, j + 1));
+    }
+    if (i < this.rows - 1) {
+      out.push(idx(i + 1, j));
+      if (j > 0) out.push(idx(i + 1, j - 1));
+      if (j < this.cols - 1) out.push(idx(i + 1, j + 1));
+    }
+    if (j > 0) out.push(idx(i, j - 1));
+    if (j < this.cols - 1) out.push(idx(i, j + 1));
+    return out;
+  }
+
+  private view(node: number, s: number): LineView {
+    const to = this.to[s];
+    const fr = Math.trunc(node / this.cols);
+    const tr = Math.trunc(to / this.cols);
+    return {
+      id: this.lineId[s],
+      fromRow: fr,
+      fromCol: node - fr * this.cols,
+      toRow: tr,
+      toCol: to - tr * this.cols,
+      color: this.color[s],
+      family: this.family[s],
+      health: this.health[s],
+      startHealth: this.startHealth[s],
+      edge: this.isEdgeHalf(node, s),
+      curveDirection: this.curveDir[s],
+      curveSeverity: this.curveSev[s],
+    };
+  }
+
+  // ---------------------------------------------------------------- grid setup
+
+  private initializeGrid(): void {
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      if (this._settings.consume) {
+        this.food[node] = this.rng.nextInt(10);
+        this.regenRate[node] = this.rng.nextInt(3);
+      } else {
+        this.food[node] = 50;
+        this.regenRate[node] = 0;
+      }
+    }
+    this.outlineGrid();
+  }
+
+  /**
+   * Java Graph.outlineGrid. Divergence: Java mixes up rows and columns here, so it only
+   * works on square grids. This version outlines any rectangle and is identical to Java
+   * (same order, same random draws) when rows === cols.
+   */
+  private outlineGrid(): void {
+    const gti: Gti = { startHealth: 50, color: BLACK, mutationPercentage: 0, reproductionClock: 1, edge: false, family: 0, depthColorIndex: 0 };
+    const last = this.rows - 1;
+    const right = this.cols - 1;
+    for (let c = 0; c < this.cols - 1; c++) {
+      this.connectSingle(this.index(0, c), this.index(0, c + 1), gti);
+      this.connectSingle(this.index(last, c), this.index(last, c + 1), gti);
+    }
+    for (let r = 0; r < this.rows - 1; r++) {
+      this.connectSingle(this.index(r, 0), this.index(r + 1, 0), gti);
+      this.connectSingle(this.index(r, right), this.index(r + 1, right), gti);
+    }
+  }
+
+  /** Java Graph.reset: removes every line, re-outlines, zeroes counters. Node food is kept, as in Java. */
+  reset(): void {
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      while (this.deg[node] > 0) this.disconnect(node, this.to[node * MAX_DEGREE]);
+    }
+    this._nodesWhite = false;
+    this.outlineGrid();
+    this._stepCount = 0;
+    this.familyCount = 0;
+    this.seeded = false;
+  }
+
+  /** Java Graph.refreshSeed: reset, white out nodes, place seed lines. */
+  refreshSeed(): void {
+    this.reset();
+    this._nodesWhite = true;
+    this.generateSeeds();
+  }
+
+  /** Java Graph.generateSeeds: picks 1, 2, 4 or 8 symmetric seed lines. */
+  generateSeeds(): void {
+    const allowed = new Set<SeedCount>(this._settings.seedCounts);
+    const s1 = allowed.has(1);
+    const s2 = allowed.has(2);
+    const s4 = allowed.has(4);
+    const s8 = allowed.has(8);
+    if (s1 && !s2 && !s4 && !s8 && this.seeded) return;
+    const even = this.rows % 2 === 0 && this.cols % 2 === 0;
+    const ok = (n: number) =>
+      (n === 1 && !this.seeded && s1) || (n === 2 && s2) || (n === 4 && s4) || (n === 8 && s8 && !even);
+    // Divergence: Java loops forever when no count is allowed (e.g. only 8 on an even grid).
+    if (![1, 2, 4, 8].some(ok)) return;
+    let seeds = this.rng.nextInt(9);
+    while (!ok(seeds)) seeds = this.rng.nextInt(9);
+    switch (seeds) {
+      case 1:
+        if (even) this.evenOneSeed();
+        else this.oddOneSeed();
+        break;
+      case 2:
+        if (even) this.evenTwoSeeds();
+        else this.oddTwoSeeds();
+        break;
+      case 4:
+        if (even) this.evenFourSeeds();
+        else this.oddFourSeeds();
+        break;
+      case 8:
+        this.oddEightSeeds();
+        break;
+    }
+  }
+
+  private stepsRows(): number {
+    return this.rng.nextInt(Math.trunc(this.rows / 2)) + 1;
+  }
+  private stepsCols(): number {
+    return this.rng.nextInt(Math.trunc(this.cols / 2)) + 1;
+  }
+  private stepsMin(): number {
+    return this.rng.nextInt(Math.trunc(Math.min(this.rows, this.cols) / 2)) + 1;
+  }
+
+  private oddOneSeed(): void {
+    const steps = this.stepsRows();
+    const mods: [number, number][] = [[1, 0], [-1, 0], [0, -1], [0, 1], [1, -1], [1, 1], [-1, -1], [-1, 1]];
+    // Java: nextInt(9) has a 9th outcome with no case, which places no seed at all.
+    const pick = this.rng.nextInt(9);
+    if (pick < 8) this.findSeedNodes([mods[pick]], steps);
+  }
+
+  private oddTwoSeeds(): void {
+    const steps = this.stepsRows();
+    const pairs: [number, number][][] = [
+      [[1, 0], [-1, 0]],
+      [[0, -1], [0, 1]],
+      [[1, -1], [-1, 1]],
+      [[1, 1], [-1, -1]],
+    ];
+    this.findSeedNodes(pairs[this.rng.nextInt(4)], steps);
+  }
+
+  private oddFourSeeds(): void {
+    let steps = this.stepsRows();
+    if (this.rng.nextInt(2) === 0) {
+      this.findSeedNodes([[1, 0], [-1, 0]], steps);
+      steps = this.stepsCols();
+      this.findSeedNodes([[0, -1], [0, 1]], steps);
+    } else {
+      this.findSeedNodes([[1, -1], [-1, 1]], steps);
+      steps = this.stepsMin();
+      this.findSeedNodes([[1, 1], [-1, -1]], steps);
+    }
+  }
+
+  private oddEightSeeds(): void {
+    let steps = this.stepsRows();
+    this.findSeedNodes([[1, 0], [-1, 0], [0, -1], [0, 1]], steps);
+    steps = this.stepsMin();
+    this.findSeedNodes([[1, -1], [-1, 1], [1, 1], [-1, -1]], steps);
+  }
+
+  private evenOneSeed(): void {
+    const steps = this.stepsRows();
+    // Java: nextInt(3), so the 4th diagonal (bottom-right) is never chosen.
+    const mods: [number, number][] = [[1, -1], [1, 1], [-1, -1]];
+    this.findSeedNodes([mods[this.rng.nextInt(3)]], steps);
+  }
+
+  private evenTwoSeeds(): void {
+    const steps = this.stepsRows();
+    // Java: nextInt(1) is always 0, so only the top-left/bottom-right diagonal is used.
+    this.rng.nextInt(1);
+    this.findSeedNodes([[1, -1], [-1, 1]], steps);
+  }
+
+  private evenFourSeeds(): void {
+    let steps = this.stepsRows();
+    this.findSeedNodes([[1, -1], [-1, 1]], steps);
+    steps = this.stepsMin();
+    this.findSeedNodes([[1, 1], [-1, -1]], steps);
+  }
+
+  private findSeedNodes(mods: [number, number][], steps: number): void {
+    const { rows, cols } = this;
+    for (const [a, b] of mods) {
+      let n1y = Math.trunc(rows / 2);
+      let n1x = Math.trunc(cols / 2);
+      let n2y = n1y;
+      let n2x = n1x;
+      if (a === 1) {
+        n1y = steps;
+        n2y = n1y - 1;
+      } else if (a === -1) {
+        n2y = rows - steps;
+        n1y = rows - steps - 1;
+      }
+      if (b === 1) {
+        n2x = cols - steps;
+        n1x = cols - steps - 1;
+      } else if (b === -1) {
+        n1x = steps;
+        n2x = n1x - 1;
+      }
+      const gti: Gti = { startHealth: rows + cols, color: BLACK, mutationPercentage: 0, reproductionClock: 0, edge: false, family: 0, depthColorIndex: 0 };
+      const [dir, sev] = this.curve();
+      this.biconnect(this.index(n1y, n1x), this.index(n2y, n2x), gti, dir, sev);
+    }
+  }
+
+  // ---------------------------------------------------------------- user/scheduler lines
+
+  /** Java Graph.connector(n1, n2, gti), used by PlaceLineEvent and manual line placement. */
+  connect(r1: number, c1: number, r2: number, c2: number, info: LineInfo): boolean {
+    this.checkCell(r1, c1);
+    this.checkCell(r2, c2);
+    return this.connectSingle(this.index(r1, c1), this.index(r2, c2), toGti(info));
+  }
+
+  /** Java Graph.createNewFamily: new family id; forced red in depth mode. */
+  createNewFamily(r1: number, c1: number, r2: number, c2: number, info: LineInfo): boolean {
+    this.checkCell(r1, c1);
+    this.checkCell(r2, c2);
+    const gti = toGti(info);
+    gti.family = ++this.familyCount;
+    if (this._settings.mode === 'depth' && !gti.edge) gti.color = RED;
+    return this.connectSingle(this.index(r1, c1), this.index(r2, c2), gti);
+  }
+
+  /** Java GraphTupleInfo.generateRandomGTI (assigns a new family id). */
+  randomLineInfo(): LineInfo {
+    let startHealth = this.rng.nextInt();
+    if (startHealth < 0) startHealth = -startHealth;
+    // Divergence: Java keeps Integer.MIN_VALUE negative here and then throws; we clamp.
+    if (startHealth > 0x7fffffff) startHealth = 0x7fffffff;
+    const r = floatToByte(this.rng.nextFloat());
+    const g = floatToByte(this.rng.nextFloat());
+    const b = floatToByte(this.rng.nextFloat());
+    const mutationPercentage = this.rng.nextInt(MUTATION_DIVISOR);
+    const reproductionClock = this.rng.nextInt(startHealth) + 1;
+    return {
+      startHealth,
+      color: (r << 16) | (g << 8) | b,
+      mutationPercentage,
+      reproductionClock,
+      family: ++this.familyCount,
+      edge: false,
+    };
+  }
+
+  /** Java GenerateRandomLineEvent.takeAction: a random line near a random node. */
+  placeRandomLine(): boolean {
+    const info = this.randomLineInfo();
+    const x1 = this.rng.nextInt(this.cols);
+    const y1 = this.rng.nextInt(this.rows);
+    const x2 = Math.max(0, this.rng.nextInt(2) + (x1 - 1));
+    const y2 = Math.max(0, this.rng.nextInt(2) + (y1 - 1));
+    return this.connectSingle(this.index(y1, x1), this.index(y2, x2), toGti(info));
+  }
+
+  private checkCell(r: number, c: number): void {
+    if (!Number.isInteger(r) || !Number.isInteger(c) || r < 0 || c < 0 || r >= this.rows || c >= this.cols) {
+      throw new RangeError(`cell (${r}, ${c}) is outside the ${this.rows}x${this.cols} grid`);
+    }
+  }
+
+  // ---------------------------------------------------------------- snapshots
+
+  snapshot(): SimSnapshot {
+    const halves: HalfTuple[] = [];
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      for (let k = 0; k < this.deg[node]; k++) {
+        const s = node * MAX_DEGREE + k;
+        halves.push([
+          node, this.to[s], this.health[s], this.startHealth[s], this.reproClock[s], this.startReproClock[s],
+          this.mutatePct[s], this.family[s], this.depthIdx[s], this.color[s], this.flags[s], this.curveDir[s],
+          this.curveSev[s], this.lineId[s],
+        ]);
+      }
+    }
+    return {
+      version: 1,
+      rows: this.rows,
+      cols: this.cols,
+      settings: { ...this._settings, seedCounts: [...this._settings.seedCounts] },
+      rngState: this.rng.getState(),
+      stepCount: this._stepCount,
+      familyCount: this.familyCount,
+      nextLineId: this.nextLineId,
+      seeded: this.seeded,
+      nodesWhite: this._nodesWhite,
+      noNewGrowth: this._noNewGrowth,
+      food: Array.from(this.food),
+      regenRate: Array.from(this.regenRate),
+      halves,
+    };
+  }
+
+  static fromSnapshot(snap: SimSnapshot): Simulation {
+    if (snap.version !== 1) throw new Error(`unsupported snapshot version ${snap.version}`);
+    const rng = new JavaRandom();
+    rng.setState(snap.rngState);
+    const sim = new Simulation(snap.rows, snap.cols, rng, normalizeSettings(snap.settings, DEFAULT_SETTINGS));
+    sim._stepCount = snap.stepCount;
+    sim.familyCount = snap.familyCount;
+    sim.nextLineId = snap.nextLineId;
+    sim.seeded = snap.seeded;
+    sim._nodesWhite = snap.nodesWhite;
+    sim._noNewGrowth = snap.noNewGrowth;
+    sim.food.set(snap.food);
+    sim.regenRate.set(snap.regenRate);
+    for (const h of snap.halves) {
+      const node = h[0];
+      const d = sim.deg[node];
+      if (d >= MAX_DEGREE) throw new Error('snapshot has a node with more than 8 lines');
+      const s = node * MAX_DEGREE + d;
+      sim.to[s] = h[1];
+      sim.health[s] = h[2];
+      sim.startHealth[s] = h[3];
+      sim.reproClock[s] = h[4];
+      sim.startReproClock[s] = h[5];
+      sim.mutatePct[s] = h[6];
+      sim.family[s] = h[7];
+      sim.depthIdx[s] = h[8];
+      sim.color[s] = h[9];
+      sim.flags[s] = h[10];
+      sim.curveDir[s] = h[11];
+      sim.curveSev[s] = h[12];
+      sim.lineId[s] = h[13];
+      sim.deg[node] = d + 1;
+    }
+    return sim;
+  }
+
+  /**
+   * Canonical text dump of the full state, in the same format as the Java golden harness
+   * (core/golden/java/GoldenRunner.java). Used by the golden tests.
+   */
+  canonical(): string {
+    const out: string[] = [`step=${this._stepCount} nng=${this._noNewGrowth ? 1 : 0} rng=${this.rng.getState()}`];
+    const n = this.rows * this.cols;
+    out.push('food=' + Array.from(this.food).join(','));
+    out.push('regen=' + Array.from(this.regenRate).join(','));
+    for (let node = 0; node < n; node++) {
+      const d = this.deg[node];
+      if (d === 0) continue;
+      const i = Math.trunc(node / this.cols);
+      const parts = [`${i},${node - i * this.cols}`];
+      for (let k = 0; k < d; k++) {
+        const s = node * MAX_DEGREE + k;
+        const t = this.to[s];
+        const ti = Math.trunc(t / this.cols);
+        parts.push(
+          [
+            ti, t - ti * this.cols, this.health[s], this.startHealth[s], this.reproClock[s], this.startReproClock[s],
+            this.mutatePct[s], this.family[s], this.depthIdx[s], this.color[s].toString(16).padStart(6, '0'),
+            this.flags[s] & FLAG_EDGE ? 1 : 0, this.flags[s] & FLAG_REDUNDANT ? 1 : 0, this.curveDir[s],
+            Math.round(this.curveSev[s] * 1e9),
+          ].join(','),
+        );
+      }
+      out.push(parts.join(' '));
+    }
+    return out.join('\n');
+  }
+}
+
+function clamp255(v: number): number {
+  return v > 255 ? 255 : v < 0 ? 0 : v;
+}
+
+/** java.awt.Color(float, float, float): (int) (f * 255 + 0.5), with the multiply done in float. */
+function floatToByte(f: number): number {
+  return Math.trunc(Math.fround(f * 255) + 0.5);
+}
