@@ -84,10 +84,22 @@ export class Simulation {
   private readonly deg: Uint8Array;
   private readonly food: Int32Array;
   private readonly regenRate: Int32Array;
+  /** 1 for nodes on the grid border (precomputed for the hot loops). */
+  private readonly border: Uint8Array;
+  /** Reused buffer for buildQueue. */
+  private queue: Int32Array;
+  /** Bit per node: set when the node has exactly one line (what buildQueue looks for). */
+  private readonly ones: Uint32Array;
 
   // Per half (node * 8 + k)
   private readonly to: Int32Array;
-  private readonly health: Int32Array;
+  /**
+   * Health, stored so that decay doesn't have to touch every line each step.
+   * Edge halves never decay and store their health as is. Every other half stores
+   * the decay tick at which its health reaches 0 (health + decayTick); see healthOf().
+   * Float64 because health can be as large as 2^31 - 1.
+   */
+  private readonly health: Float64Array;
   private readonly startHealth: Int32Array;
   private readonly reproClock: Int32Array;
   private readonly startReproClock: Int32Array;
@@ -102,6 +114,14 @@ export class Simulation {
 
   private diff: StepDiff | null = null;
 
+  /** Number of decay passes so far (Java decrements every non-edge line's health once per pass). */
+  private decayTick = 0;
+  /**
+   * Lines due to die, keyed by the decay tick they die on: flat [nodeA, nodeB, lineId, ...].
+   * Entries go stale when a line is removed some other way (reset) and are checked on use.
+   */
+  private deaths = new Map<number, number[]>();
+
   private constructor(rows: number, cols: number, rng: JavaRandom, settings: SimSettings) {
     if (!Number.isInteger(rows) || !Number.isInteger(cols) || rows < 3 || cols < 3) {
       throw new RangeError(`grid must be at least 3x3, got ${rows}x${cols}`);
@@ -115,8 +135,19 @@ export class Simulation {
     this.deg = new Uint8Array(n);
     this.food = new Int32Array(n);
     this.regenRate = new Int32Array(n);
+    this.border = new Uint8Array(n);
+    for (let c = 0; c < cols; c++) {
+      this.border[c] = 1;
+      this.border[(rows - 1) * cols + c] = 1;
+    }
+    for (let r = 0; r < rows; r++) {
+      this.border[r * cols] = 1;
+      this.border[r * cols + cols - 1] = 1;
+    }
+    this.queue = new Int32Array(n);
+    this.ones = new Uint32Array((n + 31) >>> 5);
     this.to = new Int32Array(h);
-    this.health = new Int32Array(h);
+    this.health = new Float64Array(h);
     this.startHealth = new Int32Array(h);
     this.reproClock = new Int32Array(h);
     this.startReproClock = new Int32Array(h);
@@ -214,6 +245,7 @@ export class Simulation {
   step(): StepDiff {
     const diff: StepDiff = { added: [], removed: [], noNewGrowth: false };
     this.diff = diff;
+    const firstNewId = this.nextLineId;
     try {
       this.stepForward();
       this._stepCount++;
@@ -221,20 +253,22 @@ export class Simulation {
       this.diff = null;
     }
     diff.noNewGrowth = this._noNewGrowth;
-    if (diff.added.length && diff.removed.length) {
-      // A line born and killed in the same step (startHealth 0) is dropped from both lists.
+    // A line born and killed in the same step (startHealth 0) is dropped from both lists.
+    // Ids only grow, so such lines are the removed ones with an id from this step.
+    if (diff.added.length && diff.removed.some((l) => l.id >= firstNewId)) {
       const removedIds = new Set(diff.removed.map((l) => l.id));
-      const addedIds = new Set(diff.added.map((l) => l.id));
       diff.added = diff.added.filter((l) => !removedIds.has(l.id));
-      diff.removed = diff.removed.filter((l) => !addedIds.has(l.id));
+      diff.removed = diff.removed.filter((l) => l.id < firstNewId);
     }
     return diff;
   }
 
   private stepForward(): void {
-    const queue = this.buildQueue();
+    const len = this.buildQueue();
+    const queue = this.queue;
     const mode = this._settings.mode;
-    for (const node of queue) {
+    for (let qi = 0; qi < len; qi++) {
+      const node = queue[qi];
       switch (mode) {
         case 'regular':
           this.regularStep(node);
@@ -254,13 +288,21 @@ export class Simulation {
     if (this._settings.consume || mode === 'growth') this.eat();
   }
 
-  /** Java buildQueue: every node with exactly one line, in row-major order. */
-  private buildQueue(): number[] {
-    const out: number[] = [];
-    const n = this.rows * this.cols;
-    for (let node = 0; node < n; node++) if (this.deg[node] === 1) out.push(node);
-    this._noNewGrowth = out.length === 0;
-    return out;
+  /** Java buildQueue: every node with exactly one line, in row-major order. Returns the count in this.queue. */
+  private buildQueue(): number {
+    const ones = this.ones;
+    const q = this.queue;
+    let len = 0;
+    for (let w = 0; w < ones.length; w++) {
+      let bits = ones[w];
+      while (bits !== 0) {
+        const low = bits & -bits;
+        q[len++] = (w << 5) + 31 - Math.clz32(low);
+        bits ^= low;
+      }
+    }
+    this._noNewGrowth = len === 0;
+    return len;
   }
 
   private mutation(node: number): void {
@@ -340,35 +382,68 @@ export class Simulation {
     this.connectMulti(start, nodes, gti);
   }
 
-  /** Java Graph.decayConnections. */
+  /**
+   * Java Graph.decayConnections: every non-edge line loses 1 health and lines at 0 or
+   * below are removed. Both halves of a line always share their health (set together,
+   * decremented together), so instead of walking every line this advances the tick and
+   * removes the lines scheduled to die on it. The order lines are removed in doesn't
+   * change the result: removing a half keeps the other halves of its node in order.
+   * The order of diff.removed differs from Java's (it was row-major), which nothing relies on.
+   */
   private decayConnections(): void {
-    const n = this.rows * this.cols;
-    for (let node = 0; node < n; node++) {
-      for (let k = 0; k < this.deg[node]; k++) {
-        const s = node * MAX_DEGREE + k;
-        if (!this.isEdgeHalf(node, s)) {
-          this.health[s]--;
-          if (this.health[s] <= 0) {
-            this.disconnect(node, this.to[s]);
-            k--;
-          }
-        }
-      }
+    const tick = ++this.decayTick;
+    const due = this.deaths.get(tick);
+    if (!due) return;
+    this.deaths.delete(tick);
+    const { lineId } = this;
+    for (let i = 0; i < due.length; i += 3) {
+      const a = due[i];
+      const b = due[i + 1];
+      const k = this.findHalf(a, b);
+      if (k >= 0 && lineId[a * MAX_DEGREE + k] === due[i + 2]) this.disconnect(a, b);
+    }
+  }
+
+  /** Current health of half `s` (at `node`). */
+  private healthOf(node: number, s: number): number {
+    return this.isEdgeHalf(node, s) ? this.health[s] : this.health[s] - this.decayTick;
+  }
+
+  /** Store half `s`'s health and, for the primary half of a decaying line, schedule its death. */
+  private setHealth(node: number, s: number, health: number): void {
+    if (this.isEdgeHalf(node, s)) {
+      this.health[s] = health;
+      return;
+    }
+    const tick = this.decayTick;
+    this.health[s] = health + tick;
+    if (this.flags[s] & FLAG_PRIMARY) {
+      // Health 0 or less dies on the next pass, like Java's decrement-then-check.
+      const at = Math.max(health + tick, tick + 1);
+      let list = this.deaths.get(at);
+      if (!list) this.deaths.set(at, (list = []));
+      list.push(node, this.to[s], this.lineId[s]);
     }
   }
 
   /** Java Graph.eat / GraphNode.consume. */
   private eat(): void {
-    const n = this.rows * this.cols;
+    const { deg, flags, to, food, regenRate, border } = this;
+    const n = deg.length;
     for (let node = 0; node < n; node++) {
-      const d = this.deg[node];
+      const d = deg[node];
       if (d === 0) continue;
+      const base = node * MAX_DEGREE;
+      const nb = border[node];
+      let f = food[node];
+      const regen = regenRate[node];
       for (let k = 0; k < d; k++) {
-        const s = node * MAX_DEGREE + k;
-        if (!this.isEdgeHalf(node, s)) this.food[node]--;
-        if (this.food[node] < 0) this.food[node] = 0;
-        if (this.food[node] >= 1) this.food[node] += this.regenRate[node];
+        const s = base + k;
+        if ((flags[s] & FLAG_EDGE) === 0 && !(nb && border[to[s]])) f--;
+        if (f < 0) f = 0;
+        if (f >= 1) f = (f + regen) | 0;
       }
+      food[node] = f;
     }
   }
 
@@ -497,7 +572,6 @@ export class Simulation {
     if (d >= MAX_DEGREE) throw new Error('node degree exceeded 8');
     const s = from * MAX_DEGREE + d;
     this.to[s] = to;
-    this.health[s] = gti.startHealth;
     this.startHealth[s] = gti.startHealth;
     this.reproClock[s] = gti.reproductionClock;
     this.startReproClock[s] = gti.reproductionClock;
@@ -518,7 +592,8 @@ export class Simulation {
     }
     this.flags[s] = f;
     this.lineId[s] = id;
-    this.deg[from] = d + 1;
+    this.setHealth(from, s, gti.startHealth);
+    this.setDeg(from, d + 1);
     return true;
   }
 
@@ -541,22 +616,32 @@ export class Simulation {
     const from = base + k + 1;
     const end = base + d;
     if (from < end) {
-      const target = base + k;
-      this.to.copyWithin(target, from, end);
-      this.health.copyWithin(target, from, end);
-      this.startHealth.copyWithin(target, from, end);
-      this.reproClock.copyWithin(target, from, end);
-      this.startReproClock.copyWithin(target, from, end);
-      this.mutatePct.copyWithin(target, from, end);
-      this.family.copyWithin(target, from, end);
-      this.depthIdx.copyWithin(target, from, end);
-      this.color.copyWithin(target, from, end);
-      this.flags.copyWithin(target, from, end);
-      this.curveDir.copyWithin(target, from, end);
-      this.curveSev.copyWithin(target, from, end);
-      this.lineId.copyWithin(target, from, end);
+      // At most 7 entries move, so plain loops beat 13 copyWithin calls.
+      const { to, health, startHealth, reproClock, startReproClock, mutatePct, family, depthIdx, color, flags, curveDir, curveSev, lineId } = this;
+      for (let i = from; i < end; i++) {
+        const j = i - 1;
+        to[j] = to[i];
+        health[j] = health[i];
+        startHealth[j] = startHealth[i];
+        reproClock[j] = reproClock[i];
+        startReproClock[j] = startReproClock[i];
+        mutatePct[j] = mutatePct[i];
+        family[j] = family[i];
+        depthIdx[j] = depthIdx[i];
+        color[j] = color[i];
+        flags[j] = flags[i];
+        curveDir[j] = curveDir[i];
+        curveSev[j] = curveSev[i];
+        lineId[j] = lineId[i];
+      }
     }
-    this.deg[node] = d - 1;
+    this.setDeg(node, d - 1);
+  }
+
+  private setDeg(node: number, d: number): void {
+    this.deg[node] = d;
+    if (d === 1) this.ones[node >>> 5] |= 1 << (node & 31);
+    else this.ones[node >>> 5] &= ~(1 << (node & 31));
   }
 
   private findHalf(from: number, to: number): number {
@@ -575,9 +660,7 @@ export class Simulation {
   }
 
   private isBorder(node: number): boolean {
-    const i = Math.trunc(node / this.cols);
-    const j = node - i * this.cols;
-    return i === 0 || i === this.rows - 1 || j === 0 || j === this.cols - 1;
+    return this.border[node] === 1;
   }
 
   /** Java GraphTuple.isEdge: flagged as edge, or both ends on the border. */
@@ -618,7 +701,7 @@ export class Simulation {
       toCol: to - tr * this.cols,
       color: this.color[s],
       family: this.family[s],
-      health: this.health[s],
+      health: this.healthOf(node, s),
       startHealth: this.startHealth[s],
       edge: this.isEdgeHalf(node, s),
       curveDirection: this.curveDir[s],
@@ -667,6 +750,7 @@ export class Simulation {
     for (let node = 0; node < n; node++) {
       while (this.deg[node] > 0) this.disconnect(node, this.to[node * MAX_DEGREE]);
     }
+    this.deaths.clear();
     this._nodesWhite = false;
     this.outlineGrid();
     this._stepCount = 0;
@@ -877,7 +961,7 @@ export class Simulation {
       for (let k = 0; k < this.deg[node]; k++) {
         const s = node * MAX_DEGREE + k;
         halves.push([
-          node, this.to[s], this.health[s], this.startHealth[s], this.reproClock[s], this.startReproClock[s],
+          node, this.to[s], this.healthOf(node, s), this.startHealth[s], this.reproClock[s], this.startReproClock[s],
           this.mutatePct[s], this.family[s], this.depthIdx[s], this.color[s], this.flags[s], this.curveDir[s],
           this.curveSev[s], this.lineId[s],
         ]);
@@ -920,7 +1004,6 @@ export class Simulation {
       if (d >= MAX_DEGREE) throw new Error('snapshot has a node with more than 8 lines');
       const s = node * MAX_DEGREE + d;
       sim.to[s] = h[1];
-      sim.health[s] = h[2];
       sim.startHealth[s] = h[3];
       sim.reproClock[s] = h[4];
       sim.startReproClock[s] = h[5];
@@ -932,7 +1015,8 @@ export class Simulation {
       sim.curveDir[s] = h[11];
       sim.curveSev[s] = h[12];
       sim.lineId[s] = h[13];
-      sim.deg[node] = d + 1;
+      sim.setHealth(node, s, h[2]);
+      sim.setDeg(node, d + 1);
     }
     return sim;
   }
@@ -957,7 +1041,7 @@ export class Simulation {
         const ti = Math.trunc(t / this.cols);
         parts.push(
           [
-            ti, t - ti * this.cols, this.health[s], this.startHealth[s], this.reproClock[s], this.startReproClock[s],
+            ti, t - ti * this.cols, this.healthOf(node, s), this.startHealth[s], this.reproClock[s], this.startReproClock[s],
             this.mutatePct[s], this.family[s], this.depthIdx[s], this.color[s].toString(16).padStart(6, '0'),
             this.flags[s] & FLAG_EDGE ? 1 : 0, this.flags[s] & FLAG_REDUNDANT ? 1 : 0, this.curveDir[s],
             Math.round(this.curveSev[s] * 1e9),

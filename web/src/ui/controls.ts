@@ -1,4 +1,4 @@
-import type { App, Symmetry } from '../app';
+import { MAX_SPEED, type App, type Symmetry } from '../app';
 import { randomSeed } from '../features';
 import { DEFAULT_OVERLAY_COLORS, drawOverlay, type Cell, type OverlayState } from '../render/overlay';
 import type { GrowthMode, LineInfo, RunConfig, SeedCount, SimSettings } from '../sim';
@@ -9,11 +9,15 @@ const $ = <T extends HTMLElement>(id: string) => {
   return el as T;
 };
 
-/** Speed slider is logarithmic: 0..100 maps to 0.5..240 steps per second. */
+/**
+ * Speed slider is logarithmic: 0..99 maps to 0.5..10,000 steps per second and
+ * the far right (100) is "Max": as many steps as fit in each frame.
+ */
 const MIN_SPS = 0.5;
-const MAX_SPS = 240;
-const sliderToSpeed = (v: number) => MIN_SPS * Math.pow(MAX_SPS / MIN_SPS, v / 100);
-const speedToSlider = (s: number) => (100 * Math.log(s / MIN_SPS)) / Math.log(MAX_SPS / MIN_SPS);
+const MAX_SPS = 10_000;
+const sliderToSpeed = (v: number) => (v >= 100 ? MAX_SPEED : MIN_SPS * Math.pow(MAX_SPS / MIN_SPS, v / 99));
+const speedToSlider = (s: number) =>
+  s >= MAX_SPEED ? 100 : Math.min(99, (99 * Math.log(s / MIN_SPS)) / Math.log(MAX_SPS / MIN_SPS));
 
 export type Tool = 'pan' | 'draw';
 
@@ -215,7 +219,12 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
     const running = app.isRunning();
     playLabel.textContent = running ? 'Pause' : 'Play';
     playIcon.textContent = running ? '❚❚' : '▶';
-    speedOut.textContent = `${formatSpeed(app.speed)} steps/s`;
+    const target = app.speed >= MAX_SPEED ? 'Max' : `${formatSpeed(app.speed)} steps/s`;
+    // Show the measured rate when it falls short of the setting.
+    speedOut.textContent =
+      running && app.actualSpeed > 0 && app.actualSpeed < app.speed * 0.9
+        ? `${target} (${formatSpeed(app.actualSpeed)}/s actual)`
+        : target;
     for (const b of mode.querySelectorAll<HTMLButtonElement>('button')) {
       b.setAttribute('aria-checked', String(b.dataset.value === app.sim.mode));
     }
@@ -427,7 +436,7 @@ function clampInt(v: string, lo: number, hi: number, fallback: number): number {
 }
 
 function formatSpeed(s: number): string {
-  return s < 10 ? s.toFixed(1) : String(Math.round(s));
+  return s < 10 ? s.toFixed(1) : Math.round(s).toLocaleString('en-US');
 }
 
 function downloadBlob(blob: Blob, name: string): void {
