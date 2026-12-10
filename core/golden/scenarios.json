@@ -1,0 +1,22 @@
+{
+  "_comment": "Golden scenarios, shared by generate.mjs (Java side) and test/golden.test.ts (TypeScript side). 'seeds' expands one entry into one scenario per seed. 'family' = [row1, col1, row2, col2, startHealth, colorHex, mutationPercentage, reproductionClock].",
+  "scenarios": [
+    { "name": "regular-odd", "size": 21, "seeds": [1, 7], "steps": 200, "mode": "regular" },
+    { "name": "regular-even", "size": 20, "seeds": [2, 8], "steps": 200, "mode": "regular" },
+    { "name": "seeding-odd", "size": 15, "seeds": [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26], "steps": 40, "mode": "regular" },
+    { "name": "seeding-even", "size": 16, "seeds": [11, 12, 13, 14, 15, 16, 17, 18], "steps": 40, "mode": "regular" },
+    { "name": "seed-counts-1", "size": 17, "seeds": [3, 4], "steps": 60, "mode": "regular", "seedCounts": [1] },
+    { "name": "seed-counts-8", "size": 17, "seeds": [3], "steps": 60, "mode": "regular", "seedCounts": [8] },
+    { "name": "seed-counts-2-even", "size": 18, "seeds": [3], "steps": 60, "mode": "regular", "seedCounts": [2] },
+    { "name": "mutation", "size": 31, "seeds": [5, 6], "steps": 300, "mode": "mutation", "family": [15, 10, 15, 11, 60, "ff8800", 10000, 1] },
+    { "name": "mutation-fixed", "size": 31, "seeds": [5], "steps": 200, "mode": "mutation", "mutateColor": false, "mutateHealth": false, "family": [15, 10, 15, 11, 60, "3366cc", 15000, 2] },
+    { "name": "depth", "size": 25, "seeds": [9, 10], "steps": 300, "mode": "depth" },
+    { "name": "depth-interval-15", "size": 25, "seeds": [9], "steps": 300, "mode": "depth", "depthColorInterval": 15, "family": [12, 5, 13, 6, 40, "00ff00", 0, 1] },
+    { "name": "growth", "size": 21, "seeds": [4], "steps": 150, "mode": "growth" },
+    { "name": "growth-consume", "size": 21, "seeds": [4, 5], "steps": 150, "mode": "growth", "consume": true },
+    { "name": "regular-consume", "size": 21, "seeds": [6], "steps": 150, "mode": "regular", "consume": true },
+    { "name": "curves", "size": 21, "seeds": [3], "steps": 150, "mode": "regular", "curves": true },
+    { "name": "no-trim", "size": 21, "seeds": [3], "steps": 120, "mode": "regular", "trim": false },
+    { "name": "random-lines", "size": 21, "seeds": [3, 30], "steps": 60, "mode": "mutation", "randomLines": 6 }
+  ]
+}
