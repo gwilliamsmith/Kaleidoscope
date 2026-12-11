@@ -11,6 +11,11 @@
  * border ("edge") lines. Line ids only grow, so new lines are appended; removed
  * lines leave a hole (alpha 0) until the buffer is compacted.
  *
+ * Lines are drawn straight into screen pixels using the current zoom and pan
+ * (see draw()), so they stay sharp at any zoom level. Exports draw the same way
+ * at whatever resolution is asked for. Curved lines are split into CURVE_SEGMENTS
+ * short capsules that share endpoints, so they join seamlessly.
+ *
  * The GPU draws into an OffscreenCanvas and each frame is handed over as an
  * ImageBitmap (transferToImageBitmap), which the 2D screen canvas can blit
  * without waiting on the GL context. Blitting a WebGL canvas element directly
@@ -18,6 +23,7 @@
  */
 import { displayColor } from './palette';
 import type { LineView } from '../sim';
+import { curvePoints } from './curves';
 
 /** Bytes per instance: x0, y0, x1, y1 as float32 + RGBA8 color. */
 const STRIDE = 20;
@@ -27,15 +33,16 @@ const VS = `#version 300 es
 layout(location = 0) in vec2 corner;
 layout(location = 1) in vec4 seg;
 layout(location = 2) in vec4 color;
-uniform vec2 worldSize;
-uniform float pitch;
+uniform vec2 targetSize;
+uniform vec2 origin;
+uniform float cellPx;
 uniform float halfWidth;
 out vec2 vPos;
 flat out vec4 vSeg;
 flat out vec4 vColor;
 void main() {
-  vec2 a = (seg.xy + 0.5) * pitch;
-  vec2 b = (seg.zw + 0.5) * pitch;
+  vec2 a = origin + (seg.xy + 0.5) * cellPx;
+  vec2 b = origin + (seg.zw + 0.5) * cellPx;
   vec2 d = b - a;
   float len = length(d);
   vec2 dir = len > 0.0 ? d / len : vec2(1.0, 0.0);
@@ -46,7 +53,7 @@ void main() {
   vPos = p;
   vSeg = vec4(a, b);
   vColor = color;
-  vec2 clip = p / worldSize * 2.0 - 1.0;
+  vec2 clip = p / targetSize * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
 }`;
 
@@ -75,7 +82,8 @@ class InstanceList {
   u8 = new Uint8Array(this.data);
   count = 0;
   holes = 0;
-  readonly slots = new Map<number, number>();
+  /** Line id -> [first instance, instance count]. */
+  readonly slots = new Map<number, [number, number]>();
   /** Instance range that changed since the last upload. */
   dirtyLo = Infinity;
   dirtyHi = -1;
@@ -109,30 +117,42 @@ class InstanceList {
   }
 
   add(l: LineView): void {
-    if (this.count * STRIDE >= this.data.byteLength) this.grow();
-    const i = this.count++;
-    this.write(i, l);
-    this.slots.set(l.id, i);
-    this.touch(i);
+    const pts = curvePoints(l);
+    const n = pts ? pts.length / 2 - 1 : 1;
+    while ((this.count + n) * STRIDE > this.data.byteLength) this.grow();
+    const first = this.count;
+    if (!pts) {
+      this.write(this.count++, l.fromCol, l.fromRow, l.toCol, l.toRow, l.color);
+    } else {
+      for (let k = 0; k < n; k++) {
+        this.write(this.count++, pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3], l.color);
+      }
+    }
+    this.slots.set(l.id, [first, n]);
+    this.touch(first);
+    this.touch(first + n - 1);
   }
 
   remove(id: number): void {
-    const i = this.slots.get(id);
-    if (i === undefined) return;
+    const slot = this.slots.get(id);
+    if (slot === undefined) return;
     this.slots.delete(id);
-    this.u8[i * STRIDE + 19] = 0; // alpha 0: drawn as nothing
-    this.holes++;
-    this.touch(i);
+    const [first, n] = slot;
+    for (let i = first; i < first + n; i++) this.u8[i * STRIDE + 19] = 0; // alpha 0: drawn as nothing
+    this.holes += n;
+    this.touch(first);
+    this.touch(first + n - 1);
   }
 
   /** Drop holes once they are most of the buffer; keeps id order. */
   maybeCompact(): void {
     if (this.holes < 1024 || this.holes * 2 < this.count) return;
     let w = 0;
-    const ids = [...this.slots.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [id, i] of ids) {
-      if (i !== w) this.u8.copyWithin(w * STRIDE, i * STRIDE, (i + 1) * STRIDE);
-      this.slots.set(id, w++);
+    const ids = [...this.slots.entries()].sort((a, b) => a[1][0] - b[1][0]);
+    for (const [id, [i, n]] of ids) {
+      if (i !== w) this.u8.copyWithin(w * STRIDE, i * STRIDE, (i + n) * STRIDE);
+      this.slots.set(id, [w, n]);
+      w += n;
     }
     this.count = w;
     this.holes = 0;
@@ -153,14 +173,14 @@ class InstanceList {
     this.dirtyHi = -1;
   }
 
-  private write(i: number, l: LineView): void {
+  private write(i: number, x0: number, y0: number, x1: number, y1: number, rgb: number): void {
     const f = i * FLOATS;
-    this.f32[f] = l.fromCol;
-    this.f32[f + 1] = l.fromRow;
-    this.f32[f + 2] = l.toCol;
-    this.f32[f + 3] = l.toRow;
+    this.f32[f] = x0;
+    this.f32[f + 1] = y0;
+    this.f32[f + 2] = x1;
+    this.f32[f + 3] = y1;
     const b = i * STRIDE + 16;
-    const color = displayColor(l.color);
+    const color = displayColor(rgb);
     this.u8[b] = (color >> 16) & 255;
     this.u8[b + 1] = (color >> 8) & 255;
     this.u8[b + 2] = color & 255;
@@ -185,8 +205,9 @@ class InstanceList {
 export class GlLines {
   private readonly gl: WebGL2RenderingContext;
   private readonly program: WebGLProgram;
-  private readonly uWorld: WebGLUniformLocation | null;
-  private readonly uPitch: WebGLUniformLocation | null;
+  private readonly uTarget: WebGLUniformLocation | null;
+  private readonly uOrigin: WebGLUniformLocation | null;
+  private readonly uCell: WebGLUniformLocation | null;
   private readonly uHalf: WebGLUniformLocation | null;
   private readonly normal: InstanceList;
   private readonly edge: InstanceList;
@@ -219,8 +240,9 @@ export class GlLines {
     this.canvas = canvas;
     this.gl = gl;
     this.program = link(gl, VS, FS);
-    this.uWorld = gl.getUniformLocation(this.program, 'worldSize');
-    this.uPitch = gl.getUniformLocation(this.program, 'pitch');
+    this.uTarget = gl.getUniformLocation(this.program, 'targetSize');
+    this.uOrigin = gl.getUniformLocation(this.program, 'origin');
+    this.uCell = gl.getUniformLocation(this.program, 'cellPx');
     this.uHalf = gl.getUniformLocation(this.program, 'halfWidth');
     const quad = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -238,10 +260,6 @@ export class GlLines {
     return this.bitmap ?? (this.canvas as CanvasImageSource);
   }
 
-  resize(width: number, height: number): void {
-    this.canvas.width = width;
-    this.canvas.height = height;
-  }
 
   /** True once the GPU context is gone; the renderer then switches to Canvas 2D. */
   get isLost(): boolean {
@@ -263,19 +281,58 @@ export class GlLines {
     (l.edge ? this.edge : this.normal).remove(l.id);
   }
 
-  draw(width: number, height: number, pitch: number, lineWidth: number, background: string): void {
+  /**
+   * Draw every line into a `width` x `height` pixel picture. Cell (0,0)'s
+   * top-left corner lands at `origin` (pixels) and each cell is `cellPx`
+   * pixels wide. Outside the grid rectangle is filled with `stage`.
+   */
+  draw(o: {
+    width: number;
+    height: number;
+    origin: [number, number];
+    cellPx: number;
+    rows: number;
+    cols: number;
+    lineWidth: number;
+    background: string;
+    stage: string;
+  }): void {
     const gl = this.gl;
     if (this.isLost) return;
+    const w = Math.max(1, Math.round(o.width));
+    const h = Math.max(1, Math.round(o.height));
+    if (this.canvas.width !== w || this.canvas.height !== h) {
+      this.canvas.width = w;
+      this.canvas.height = h;
+    }
     this.normal.maybeCompact();
     this.edge.maybeCompact();
-    gl.viewport(0, 0, width, height);
-    const [r, g, b] = parseHex(background);
-    gl.clearColor(r, g, b, 1);
+    gl.viewport(0, 0, w, h);
+    const [sr, sg, sb] = parseHex(o.stage);
+    gl.clearColor(sr, sg, sb, 1);
     gl.clear(gl.COLOR_BUFFER_BIT);
+    // The grid itself, via a scissored clear (GL's y axis points up).
+    const gx0 = Math.round(o.origin[0]);
+    const gy0 = Math.round(o.origin[1]);
+    const gx1 = Math.round(o.origin[0] + o.cols * o.cellPx);
+    const gy1 = Math.round(o.origin[1] + o.rows * o.cellPx);
+    const cx0 = clampInt(gx0, 0, w);
+    const cx1 = clampInt(gx1, 0, w);
+    const cy0 = clampInt(gy0, 0, h);
+    const cy1 = clampInt(gy1, 0, h);
+    if (cx1 > cx0 && cy1 > cy0) {
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(cx0, h - cy1, cx1 - cx0, cy1 - cy0);
+      const [r, g, b] = parseHex(o.background);
+      gl.clearColor(r, g, b, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.disable(gl.SCISSOR_TEST);
+    }
     gl.useProgram(this.program);
-    gl.uniform2f(this.uWorld, width, height);
-    gl.uniform1f(this.uPitch, pitch);
-    gl.uniform1f(this.uHalf, lineWidth / 2);
+    gl.uniform2f(this.uTarget, w, h);
+    gl.uniform2f(this.uOrigin, o.origin[0], o.origin[1]);
+    gl.uniform1f(this.uCell, o.cellPx);
+    gl.uniform1f(this.uHalf, o.lineWidth / 2);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     for (const list of [this.normal, this.edge]) {
@@ -290,6 +347,10 @@ export class GlLines {
       this.bitmap = this.canvas.transferToImageBitmap();
     }
   }
+}
+
+function clampInt(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
 }
 
 function OffscreenCanvasClass(): new (w: number, h: number) => object {

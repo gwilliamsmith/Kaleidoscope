@@ -10,14 +10,18 @@
  * The on-screen canvas just blits the world canvas with the current zoom/pan,
  * and only when something changed.
  *
- * When WebGL2 is available the world canvas is drawn by GlLines instead (every
- * line redrawn on the GPU each flush, see glLines.ts); the tile path above is the
- * fallback. Add `?renderer=2d` to the URL to force the fallback, or
+ * When WebGL2 is available, GlLines draws every line on the GPU straight into
+ * screen pixels at the current zoom and pan, so lines stay sharp however far
+ * you zoom in (see glLines.ts); the world canvas and tile path above are the
+ * fallback. The fallback also switches to drawing the visible lines directly
+ * once a cell is bigger on screen than in the world canvas, so it stays sharp
+ * too unless very many lines are in view. Add `?renderer=2d` to the URL to force the fallback, or
  * `?renderer=webgl` to use WebGL even on a software (CPU) GPU.
  */
 import { displayColor, setDarkCanvas } from './palette';
 import type { LineView, Simulation, StepDiff } from '../sim';
 import { GlLines } from './glLines';
+import { curveControl, isCurved } from './curves';
 
 export interface View {
   /** Screen CSS pixels per world pixel. */
@@ -34,6 +38,8 @@ const MAX_SCALE = 40;
 const TILE = 8;
 /** Scratch margin in cells around a tile; see drawDirty(). */
 const MARGIN = 2;
+/** 2D fallback: most visible lines to draw sharp when zoomed in; past this it blits the world canvas. */
+const MAX_VECTOR_LINES = 20_000;
 
 export class Renderer {
   readonly canvas: HTMLCanvasElement;
@@ -52,6 +58,10 @@ export class Renderer {
   /** World pixels per cell. */
   private pitch = 8;
   private lineWidth = 1.5;
+  /** Line thickness multiplier (Java grew point size and stroke with zoom; this is the user's knob). */
+  private _lineScale = 1;
+  /** When false, edge lines the user placed are hidden (Java "Hide user-placed edges"); the grid border always shows. */
+  private _showUserEdges = true;
   background = '#ffffff';
   /** Colour around the grid on screen (the "table" the pattern sits on). */
   stageColor = '#e9e9ee';
@@ -118,11 +128,6 @@ export class Renderer {
     return { x: x + (col * this.pitch + half) * scale, y: y + (row * this.pitch + half) * scale };
   }
 
-  /** The pattern picture at world resolution. */
-  private get worldImage(): CanvasImageSource {
-    return this.gl ? this.gl.image : this.world;
-  }
-
   /** 'webgl' or '2d', for the HUD and debugging. */
   get backend(): 'webgl' | '2d' {
     return this.gl ? 'webgl' : '2d';
@@ -130,6 +135,39 @@ export class Renderer {
 
   get lineCount(): number {
     return this.lines.size;
+  }
+
+  get lineScale(): number {
+    return this._lineScale;
+  }
+
+  set lineScale(v: number) {
+    this._lineScale = clamp(v, 0.25, 4);
+    this.lineWidth = Math.max(1, this.pitch * 0.2) * this._lineScale;
+    this.needsFullRedraw = true;
+    this.needsPresent = true;
+  }
+
+  get showUserEdges(): boolean {
+    return this._showUserEdges;
+  }
+
+  set showUserEdges(v: boolean) {
+    if (v === this._showUserEdges) return;
+    this._showUserEdges = v;
+    this.gl?.reset([...this.lines.values()].filter((l) => !this.hidden(l)));
+    this.needsFullRedraw = true;
+    this.needsPresent = true;
+  }
+
+  /** A user-placed edge line while those are hidden. */
+  private hidden(l: LineView): boolean {
+    if (!l.edge || this._showUserEdges) return false;
+    return !(this.onBorder(l.fromRow, l.fromCol) && this.onBorder(l.toRow, l.toCol));
+  }
+
+  private onBorder(r: number, c: number): boolean {
+    return r === 0 || c === 0 || r === this.rows - 1 || c === this.cols - 1;
   }
 
   /** Load a fresh simulation: rebuild the index and redraw everything. */
@@ -140,10 +178,8 @@ export class Renderer {
     this.cols = cols;
     // Guess: 8 px per cell like the Java default spacing (10) minus the point size, capped so huge grids fit in a canvas.
     this.pitch = Math.max(2, Math.min(8, Math.floor(MAX_WORLD_PX / Math.max(rows, cols))));
-    this.lineWidth = Math.max(1, this.pitch * 0.2);
-    if (this.gl) {
-      this.gl.resize(this.worldWidth, this.worldHeight);
-    } else {
+    this.lineWidth = Math.max(1, this.pitch * 0.2) * this._lineScale;
+    if (!this.gl) {
       this.world.width = this.worldWidth;
       this.world.height = this.worldHeight;
     }
@@ -152,7 +188,7 @@ export class Renderer {
     this.cellLines = this.gl ? [] : Array.from({ length: rows * cols }, () => []);
     const all = [...sim.lines()].sort((a, b) => a.id - b.id);
     for (const l of all) this.indexAdd(l);
-    this.gl?.reset(this.lines.values());
+    this.gl?.reset([...this.lines.values()].filter((l) => !this.hidden(l)));
 
     this.dirty.clear();
     this.needsFullRedraw = true;
@@ -167,7 +203,7 @@ export class Renderer {
   setCanvasTheme(dark: boolean, background: string): void {
     setDarkCanvas(dark);
     this.background = background;
-    this.gl?.reset(this.lines.values());
+    this.gl?.reset([...this.lines.values()].filter((l) => !this.hidden(l)));
     this.glDirty = true;
     this.needsFullRedraw = true;
     this.needsPresent = true;
@@ -182,7 +218,7 @@ export class Renderer {
       for (const l of diff.added) {
         const copy = { ...l };
         this.lines.set(l.id, copy);
-        this.gl.add(copy);
+        if (!this.hidden(copy)) this.gl.add(copy);
       }
       if (diff.removed.length || diff.added.length) this.glDirty = true;
       return;
@@ -201,9 +237,9 @@ export class Renderer {
   flush(): void {
     if (this.gl?.isLost) this.fallBackTo2d();
     if (this.gl) {
+      // Drawing happens in present(), at screen resolution.
       if (!this.needsFullRedraw && !this.glDirty) return;
       this.lastDirtyCells = this.needsFullRedraw ? this.rows * this.cols : 0;
-      this.gl.draw(this.worldWidth, this.worldHeight, this.pitch, this.lineWidth, this.background);
       this.needsFullRedraw = false;
       this.glDirty = false;
       this.needsPresent = true;
@@ -236,13 +272,30 @@ export class Renderer {
       canvas.height = h;
     }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = this.stageColor;
-    ctx.fillRect(0, 0, w, h);
     const { scale, x, y } = this.view;
-    // Crisp pixels when zoomed in, smooth when zoomed out.
-    ctx.imageSmoothingEnabled = scale * dpr < 1;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(this.worldImage, x * dpr, y * dpr, this.worldWidth * scale * dpr, this.worldHeight * scale * dpr);
+    if (this.gl) {
+      this.gl.draw({
+        width: w,
+        height: h,
+        origin: [x * dpr, y * dpr],
+        cellPx: this.pitch * scale * dpr,
+        rows: this.rows,
+        cols: this.cols,
+        lineWidth: Math.max(0.75, this.lineWidth * scale * dpr),
+        background: this.background,
+        stage: this.stageColor,
+      });
+      ctx.drawImage(this.gl.image, 0, 0);
+    } else {
+      ctx.fillStyle = this.stageColor;
+      ctx.fillRect(0, 0, w, h);
+      if (!(scale * dpr > 1.25 && this.presentVector(ctx, w, h, dpr))) {
+        // Smooth when zoomed out, crisp pixels when zoomed in.
+        ctx.imageSmoothingEnabled = scale * dpr < 1;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(this.world, x * dpr, y * dpr, this.worldWidth * scale * dpr, this.worldHeight * scale * dpr);
+      }
+    }
     if (this.overlay) {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       this.overlay(ctx);
@@ -251,6 +304,40 @@ export class Renderer {
 
   invalidateView(): void {
     this.needsPresent = true;
+  }
+
+  /**
+   * 2D fallback when zoomed in: draw the visible lines straight onto the
+   * screen so they stay sharp. Returns false (draw nothing) when too many
+   * lines are in view; the caller then blits the world canvas instead.
+   */
+  private presentVector(ctx: CanvasRenderingContext2D, w: number, h: number, dpr: number): boolean {
+    const { scale, x, y } = this.view;
+    const cell = this.pitch * scale * dpr;
+    const ox = x * dpr;
+    const oy = y * dpr;
+    const c0 = Math.floor(-ox / cell) - 1;
+    const c1 = Math.ceil((w - ox) / cell) + 1;
+    const r0 = Math.floor(-oy / cell) - 1;
+    const r1 = Math.ceil((h - oy) / cell) + 1;
+    const visible: LineView[] = [];
+    for (const l of this.lines.values()) {
+      if (Math.max(l.fromCol, l.toCol) < c0 || Math.min(l.fromCol, l.toCol) > c1) continue;
+      if (Math.max(l.fromRow, l.toRow) < r0 || Math.min(l.fromRow, l.toRow) > r1) continue;
+      if (this.hidden(l)) continue;
+      visible.push(l);
+      if (visible.length > MAX_VECTOR_LINES) return false;
+    }
+    visible.sort(drawOrder);
+    const gx = Math.max(0, ox);
+    const gy = Math.max(0, oy);
+    ctx.fillStyle = this.background;
+    ctx.fillRect(gx, gy, Math.min(w, ox + this.cols * cell) - gx, Math.min(h, oy + this.rows * cell) - gy);
+    ctx.save();
+    ctx.setTransform(cell, 0, 0, cell, ox, oy);
+    this.strokeLines(ctx, visible, 1, Math.max(0.75, this.lineWidth * scale * dpr) / cell);
+    ctx.restore();
+    return true;
   }
 
   // ------------------------------------------------------------- zoom & pan
@@ -338,8 +425,32 @@ export class Renderer {
     out.height = Math.max(1, Math.round(sh * scale));
     const octx = out.getContext('2d');
     if (!octx) throw new Error('Canvas 2D not supported');
-    octx.imageSmoothingEnabled = false;
-    octx.drawImage(this.worldImage, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    if (this.gl) {
+      // Draw the lines again at the export resolution: sharp at any scale.
+      this.gl.draw({
+        width: out.width,
+        height: out.height,
+        origin: [-sx * scale, -sy * scale],
+        cellPx: p * scale,
+        rows: this.rows,
+        cols: this.cols,
+        lineWidth: this.lineWidth * scale,
+        background: this.background,
+        stage: this.background,
+      });
+      octx.drawImage(this.gl.image, 0, 0);
+      // The screen picture was replaced by the export one; draw it again next frame.
+      this.needsPresent = true;
+    } else if (scale === 1) {
+      octx.imageSmoothingEnabled = false;
+      octx.drawImage(this.world, sx, sy, sw, sh, 0, 0, out.width, out.height);
+    } else {
+      octx.fillStyle = this.background;
+      octx.fillRect(0, 0, out.width, out.height);
+      octx.setTransform(scale, 0, 0, scale, -sx * scale, -sy * scale);
+      const all = [...this.lines.values()].filter((l) => !this.hidden(l)).sort(drawOrder);
+      this.strokeLines(octx, all);
+    }
     return new Promise((resolve, reject) =>
       out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG encode failed'))), 'image/png'),
     );
@@ -408,6 +519,15 @@ export class Renderer {
   /** A line touches the boxes of both endpoints, and a diagonal also grazes the two corner-sharing cells. */
   private markLine(l: LineView): void {
     const c = this.cols;
+    if (isCurved(l)) {
+      // A curve bows into the cells around its ends.
+      for (const [r0, c0] of [[l.fromRow, l.fromCol], [l.toRow, l.toCol]]) {
+        for (let r = Math.max(0, r0 - 1); r <= Math.min(this.rows - 1, r0 + 1); r++) {
+          for (let cc = Math.max(0, c0 - 1); cc <= Math.min(c - 1, c0 + 1); cc++) this.dirty.add(r * c + cc);
+        }
+      }
+      return;
+    }
     this.dirty.add(l.fromRow * c + l.fromCol);
     this.dirty.add(l.toRow * c + l.toCol);
     if (l.fromRow !== l.toRow && l.fromCol !== l.toCol) {
@@ -510,18 +630,24 @@ export class Renderer {
     }
   }
 
-  private strokeLines(g: CanvasRenderingContext2D, lines: readonly LineView[]): void {
-    const half = this.pitch / 2;
-    const p = this.pitch;
-    g.lineWidth = this.lineWidth;
+  /**
+   * Stroke lines in a space where one cell is `p` units wide (world pixels by
+   * default, or 1 when the caller's transform is in cells).
+   */
+  private strokeLines(g: CanvasRenderingContext2D, lines: readonly LineView[], p = this.pitch, width = this.lineWidth): void {
+    const half = p / 2;
+    g.lineWidth = width;
     g.lineCap = 'round';
     // One stroke per line (not batched) so a dirty-cell redraw composites
     // exactly like a full redraw.
     for (const l of lines) {
+      if (this.hidden(l)) continue;
       g.strokeStyle = hex(l.color);
       g.beginPath();
       g.moveTo(l.fromCol * p + half, l.fromRow * p + half);
-      g.lineTo(l.toCol * p + half, l.toRow * p + half);
+      const c = curveControl(l);
+      if (c) g.quadraticCurveTo(c[0] * p + half, c[1] * p + half, l.toCol * p + half, l.toRow * p + half);
+      else g.lineTo(l.toCol * p + half, l.toRow * p + half);
       g.stroke();
     }
   }

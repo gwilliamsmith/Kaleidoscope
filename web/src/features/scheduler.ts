@@ -11,7 +11,7 @@
 import type { LineInfo } from './types';
 
 export type EventAction =
-  | { kind: 'savePicture' }
+  | { kind: 'savePicture'; /** Java SavePictureEvent file name, without .png. */ fileName?: string }
   | { kind: 'reset' }
   | { kind: 'refreshSeed' }
   | { kind: 'randomLine' }
@@ -81,6 +81,14 @@ export class EventScheduler {
     this.events.push(event);
     this.emit();
     return event;
+  }
+
+  /** Replace an event's fields, keeping its id and place in the list. */
+  update(id: string, e: Omit<ScheduledEvent, 'id'>): void {
+    this.events = this.events.map((x) =>
+      x.id === id ? { ...e, id, stepTarget: Math.max(1, Math.floor(e.stepTarget)) } : x,
+    );
+    this.emit();
   }
 
   remove(id: string): void {

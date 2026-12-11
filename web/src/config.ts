@@ -1,4 +1,5 @@
 import { Features, randomSeed } from './features';
+import { loadPrefs } from './prefs';
 import type { RunConfig } from './sim';
 
 /**
@@ -7,9 +8,21 @@ import type { RunConfig } from './sim';
  */
 export const DEFAULT_SIZE = { rows: 101, cols: 101 };
 
-/** The run to start with: from a share link if the URL has one, else a fresh random seed. */
+/**
+ * The run to start with: from a share link if the URL has one, else a fresh
+ * random seed with the grid size and rules remembered from the last visit.
+ */
 export function initialRun(search = location.search): { config: RunConfig; step?: number } {
   const link = Features.fromUrl(DEFAULT_SIZE, search);
   if (link) return link;
-  return { config: { seed: randomSeed(), ...DEFAULT_SIZE, settings: {} } };
+  const p = loadPrefs();
+  const size = (n: unknown, d: number) => (typeof n === 'number' && Number.isInteger(n) && n >= 10 && n <= 1000 ? n : d);
+  return {
+    config: {
+      seed: randomSeed(),
+      rows: size(p.rows, DEFAULT_SIZE.rows),
+      cols: size(p.cols, DEFAULT_SIZE.cols),
+      settings: p.settings && typeof p.settings === 'object' ? { ...p.settings } : {},
+    },
+  };
 }

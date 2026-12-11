@@ -68,4 +68,8 @@ export interface AppHandle {
   restore(config: RunConfig, snapshot: unknown, view?: Record<string, unknown>): void;
   /** Optional status line for user-facing messages. */
   notify?(msg: string): void;
+  /** Build and run a sim from an old Java .lsv save (see src/legacy.ts). */
+  importLegacy?(save: import('./save').LegacySave): void;
+  /** Java Output Statistics event: log per-family stats (src/ui/stats.ts). */
+  outputStats?(): void;
 }

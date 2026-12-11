@@ -96,13 +96,13 @@ details.card > summary:hover { color: var(--accent); }
 .subtle { opacity: .75; }
 
 /* ---------------------------------------------------------------- controls */
-button, select, input[type=number] {
+button, select, input[type=number], input[type=text] {
   padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
   background: var(--card-2); transition: border-color .12s, background .12s, color .12s;
 }
 input[type=number] { width: 100%; font-variant-numeric: tabular-nums; }
 button { cursor: pointer; white-space: nowrap; }
-button:hover, select:hover, input[type=number]:hover { border-color: var(--border-strong); }
+button:hover, select:hover, input[type=number]:hover, input[type=text]:hover { border-color: var(--border-strong); }
 button:focus-visible, select:focus-visible, input:focus-visible { outline: none; box-shadow: var(--focus); border-color: var(--accent); }
 button:disabled { opacity: .45; cursor: default; }
 button.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); border-color: transparent; color: var(--accent-text); font-weight: 600; }
@@ -185,3 +185,36 @@ button.toggle[aria-pressed='true'] { color: var(--accent); }
   .toolbar { top: 8px; max-width: calc(100% - 16px); overflow-x: auto; }
   .hud { left: 8px; bottom: 8px; gap: 10px; }
 }
+
+/* ---------------------------------------------------------------- chips (multi-select) */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chips label { cursor: pointer; }
+.chips input { position: absolute; opacity: 0; pointer-events: none; }
+.chips span { display: inline-block; padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border); background: var(--card-2); font-size: 12.5px; color: var(--muted); }
+.chips input:checked + span { background: color-mix(in srgb, var(--accent) 22%, var(--card)); border-color: var(--accent); color: var(--text); }
+.chips input:focus-visible + span { box-shadow: var(--focus); }
+
+/* ---------------------------------------------------------------- stats */
+.stats-avg { display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
+.swatch { display: inline-block; width: 22px; height: 22px; border-radius: 6px; border: 1px solid var(--border-strong); flex: none; }
+.swatch.sm { width: 14px; height: 14px; border-radius: 4px; }
+.fam-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.fam-table th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 4px; border-bottom: 1px solid var(--border); }
+.fam-table td { padding: 3px 4px; font-family: var(--mono); font-size: 11.5px; vertical-align: middle; }
+.fam-table td.num, .fam-table th.num { text-align: right; }
+.fam-strip { display: block; width: 100%; height: 12px; border-radius: 3px; image-rendering: pixelated; }
+.stats-note { color: var(--muted); font-size: 11.5px; margin: 0; }
+
+/* ---------------------------------------------------------------- scheduler */
+#feature-controls .kf-event-lists { flex-basis: 100%; display: flex; flex-direction: column; gap: 4px; }
+#feature-controls .kf-event-lists h4 { text-align: left; margin: 4px 0 0; font-size: 11px; font-weight: 600; color: var(--muted); }
+#feature-controls .kf-events li.kf-editing { color: var(--accent); }
+#feature-controls .kf-ev-text { flex: 1; }
+#feature-controls .kf-mini { padding: 2px 6px !important; }
+#feature-controls .kf-clear { align-self: flex-start; }
+#feature-controls .kf-event-form { flex-basis: 100%; display: flex; flex-direction: column; gap: 6px; }
+#feature-controls .kf-row, #feature-controls .kf-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#feature-controls .kf-sub[hidden] { display: none; }
+#feature-controls .kf-grow { flex: 1; min-width: 8em; }
+#feature-controls .kf-note { flex-basis: 100%; color: var(--muted); font-size: 11.5px; }
+#canvas.picking { cursor: cell; }

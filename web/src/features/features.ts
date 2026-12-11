@@ -3,7 +3,7 @@
  * app. The viewer creates one Features object and calls afterStep() after
  * every simulation step.
  */
-import type { AppHandle, RunConfig } from './types';
+import type { AppHandle, LineInfo, RunConfig } from './types';
 import { EventScheduler, type ScheduledEvent } from './scheduler';
 import { AutoCamera, GallerySink, type CaptureSink } from './camera';
 import { buildSave, downloadSave, parseSave, parseLsv, pickTextFile, SaveFormatError, type SaveFile } from './save';
@@ -24,12 +24,21 @@ export class Features {
   readonly gallery = new GallerySink();
   readonly camera: AutoCamera;
   private scheduledPictureCount = 0;
+  /** Line settings for new Place Line events (the viewer passes its Draw card settings). */
+  lineInfoForEvents: () => LineInfo = () => ({ startHealth: 50, color: 0, mutationPercentage: 0, reproductionClock: 1 });
+  /** Let the user click a grid node; the viewer wires this to the canvas. */
+  pickCell?: (done: (cell: { row: number; col: number } | null) => void) => void;
 
   constructor(private app: AppHandle) {
     this.camera = new AutoCamera(
       { captureImage: () => this.app.captureImage(), pause: () => this.app.pause() },
       this.gallery,
     );
+  }
+
+  /** Grid size of the current run. */
+  gridSize(): { rows: number; cols: number } {
+    return { rows: this.app.sim.rows, cols: this.app.sim.cols };
   }
 
   setSink(sink: CaptureSink | null) {
@@ -51,9 +60,14 @@ export class Features {
     const { sim } = this.app;
     const a = e.action;
     switch (a.kind) {
-      case 'savePicture':
-        void this.camera.takePicture(`scheduled-${this.scheduledPictureCount++}.png`, sim.stepCount);
+      case 'savePicture': {
+        // Java SavePictureEvent wrote to the exact file it was given; a repeating one kept overwriting it.
+        // Here the step number is added so each picture is kept.
+        const base = a.fileName?.trim().replace(/\.png$/i, '').replace(/[\\/:*?"<>|]+/g, '_');
+        const name = base ? (e.repeat ? `${base}-step${sim.stepCount}.png` : `${base}.png`) : `scheduled-${this.scheduledPictureCount++}.png`;
+        void this.camera.takePicture(name, sim.stepCount);
         break;
+      }
       case 'reset':
         sim.reset();
         break;
@@ -73,10 +87,12 @@ export class Features {
         this.app.run();
         break;
       case 'outputStats':
-        // Java printed per-family stats to stdout. The core has no family stats yet,
-        // so for now this logs a snapshot summary. GUESS at what's useful.
-        console.info(`[stats] step ${sim.stepCount}`, sim.snapshot());
-        this.app.notify?.(`Step ${sim.stepCount}: stats written to the browser console.`);
+        // Java printed per-family stats to stdout; the viewer logs them to the console.
+        if (this.app.outputStats) this.app.outputStats();
+        else {
+          console.info(`[stats] step ${sim.stepCount}`, sim.snapshot());
+          this.app.notify?.(`Step ${sim.stepCount}: stats written to the browser console.`);
+        }
         break;
     }
   }
@@ -139,8 +155,13 @@ export class Features {
     try {
       if (file.name.toLowerCase().endsWith('.lsv')) {
         const legacy = parseLsv(file.text);
-        // GUESS: needs a core hook to build a snapshot from legacy lines. Until then, report it.
-        return `Old .lsv saves aren't supported yet (found a ${legacy.cols}x${legacy.rows} grid with ${legacy.lines.length} lines).`;
+        if (!this.app.importLegacy) return `Old .lsv saves aren't supported here (found a ${legacy.cols}x${legacy.rows} grid).`;
+        this.app.pause();
+        this.app.importLegacy(legacy);
+        this.camera.detector.reset();
+        this.camera.pictureCount = 0;
+        this.app.notify?.(`Loaded ${file.name}: ${legacy.cols}x${legacy.rows} grid, ${legacy.lines.length.toLocaleString()} lines.`);
+        return null;
       }
       this.applySave(parseSave(file.text));
       return null;

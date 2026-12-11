@@ -44,16 +44,15 @@
                 <span>Seed</span>
                 <input id="seed" type="number" min="0" max="4294967295" step="1" />
               </label>
-              <label class="field">
-                <span>Symmetry</span>
-                <select id="seed-count">
-                  <option value="any">Any</option>
-                  <option value="1">1</option>
-                  <option value="2">2</option>
-                  <option value="4">4</option>
-                  <option value="8">8</option>
-                </select>
-              </label>
+            </div>
+            <div class="field">
+              <span title="Which seed patterns a new run may pick from (Java's One Line / One Pair / Two Pairs / Four Pairs)">Seed symmetry</span>
+              <div class="chips" id="seed-counts" role="group" aria-label="Seed symmetry">
+                <label><input type="checkbox" value="1" /><span>1 line</span></label>
+                <label><input type="checkbox" value="2" /><span>1 pair</span></label>
+                <label><input type="checkbox" value="4" /><span>2 pairs</span></label>
+                <label><input type="checkbox" value="8" /><span>4 pairs</span></label>
+              </div>
             </div>
             <div class="row">
               <label class="field grow"><span>Rows</span><input id="rows" type="number" min="10" max="1000" step="1" /></label>
@@ -63,6 +62,7 @@
             <div class="row">
               <button id="reseed" title="New random seed (R)">New seed</button>
               <button id="restart" title="Restart with the seed above">Restart</button>
+              <button id="add-seeds" title="Add symmetric seed lines to the grid as it is, without clearing it (Java: Set up starting coloring book seed)">Add seeds</button>
             </div>
           </div>
         </details>
@@ -91,6 +91,8 @@
               <label class="field grow" title="Steps between reproductions (Java default 1)"><span>Repro clock</span><input id="brush-clock" type="number" min="1" max="100000" value="1" /></label>
               <label class="field grow" title="Mutation chance out of 20000"><span>Mutation</span><input id="brush-mutation" type="number" min="0" max="20000" value="0" /></label>
             </div>
+            <label class="switch"><input id="brush-edge" type="checkbox" /><span>Edge line</span><small>Never decays or grows, like the grid border</small></label>
+            <label class="switch"><input id="brush-cycle" type="checkbox" /><span>Set cycle length</span><small>The next line's health becomes the cycle length shown in the counter</small></label>
             <div class="row">
               <button id="undo" title="Undo last drawing (Ctrl+Z)">Undo</button>
               <button id="clear" title="Remove every line but the border">Clear grid</button>
@@ -106,15 +108,52 @@
             <label class="switch"><input id="set-mutate-color" type="checkbox" /><span>Mutate colour</span><small>Mutations shift colour</small></label>
             <label class="switch"><input id="set-mutate-health" type="checkbox" /><span>Mutate health</span><small>Mutations change health</small></label>
             <label class="switch"><input id="set-consume" type="checkbox" /><span>Consume</span><small>Lines eat node food (applies on restart)</small></label>
+            <label class="switch"><input id="set-curves" type="checkbox" /><span>Curved lines</span><small>New lines bend slightly (existing lines stay as they are)</small></label>
+            <label class="field">
+              <span title="How far the colour moves per generation in Depth mode">Depth colour step</span>
+              <select id="set-depth-interval">
+                <option value="1">1 (slowest)</option>
+                <option value="3">3</option>
+                <option value="5">5</option>
+                <option value="15">15</option>
+                <option value="17">17</option>
+                <option value="51">51</option>
+                <option value="85">85</option>
+                <option value="255">255 (fastest)</option>
+              </select>
+            </label>
           </div>
         </details>
 
         <details class="card">
+          <summary>View</summary>
+          <div class="body">
+            <label class="field">
+              <span class="label-row">Line thickness <output id="line-scale-out"></output></span>
+              <input id="line-scale" type="range" min="25" max="400" step="5" value="100" />
+            </label>
+            <label class="switch"><input id="show-user-edges" type="checkbox" checked /><span>Show edge lines I draw</span><small>The grid border always shows</small></label>
+          </div>
+        </details>
+        <details class="card">
           <summary>Export image</summary>
           <div class="body">
             <label class="switch"><input id="crop" type="checkbox" /><span>Crop to pattern</span></label>
+            <label class="field">
+              <span class="label-row">Resolution <output id="export-size"></output></span>
+              <select id="export-scale">
+                <option value="1">1× (8 px per node)</option>
+                <option value="2">2×</option>
+                <option value="4">4×</option>
+                <option value="8">8×</option>
+              </select>
+            </label>
             <button id="export">Save PNG</button>
           </div>
+        </details>
+        <details class="card" id="stats-card">
+          <summary>Stats</summary>
+          <div class="body" id="stats"></div>
         </details>
 
         <details class="card">
@@ -146,6 +185,7 @@
         <div class="hud" aria-live="off">
           <span><b id="stat-step">0</b> steps</span>
           <span><b id="stat-lines">0</b> lines</span>
+          <span id="stat-cycles-wrap" hidden><b id="stat-cycles">0</b> cycles</span>
           <span id="stat-cell-wrap">node <b id="stat-cell">–</b></span>
           <span class="subtle" title="Cells redrawn in the last frame"><b id="stat-dirty">0</b> redrawn</span>
         </div>

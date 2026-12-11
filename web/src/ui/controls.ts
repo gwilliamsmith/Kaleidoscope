@@ -1,7 +1,8 @@
 import { MAX_SPEED, type App, type Symmetry } from '../app';
 import { randomSeed } from '../features';
 import { DARK_OVERLAY_COLORS, DEFAULT_OVERLAY_COLORS, drawOverlay, type Cell, type OverlayColors, type OverlayState } from '../render/overlay';
-import type { GrowthMode, LineInfo, RunConfig, SeedCount, SimSettings } from '../sim';
+import { DEFAULT_SETTINGS, type GrowthMode, type LineInfo, type RunConfig, type SeedCount, type SimSettings } from '../sim';
+import { loadPrefs, savePrefs } from '../prefs';
 
 const $ = <T extends HTMLElement>(id: string) => {
   const el = document.getElementById(id);
@@ -26,6 +27,8 @@ export class UiState {
   tool: Tool = 'pan';
   overlay: OverlayState = { showNodes: true, drawMode: false, hover: null, anchor: null, mirrors: [] };
   overlayColors: OverlayColors = DARK_OVERLAY_COLORS;
+  /** Set while waiting for the user to click a node (scheduler "Pick on grid"). */
+  pick: ((cell: Cell | null) => void) | null = null;
   private readonly listeners = new Set<() => void>();
   onChange(fn: () => void): void {
     this.listeners.add(fn);
@@ -39,7 +42,13 @@ export class UiState {
  * Wire the side panel and toolbar. `startRun` should go through
  * Features.startRun so per-run state (auto-capture cooldown) resets too.
  */
-export function mountControls(app: App, ui: UiState, startRun: (config: RunConfig) => void): void {
+export function mountControls(
+  app: App,
+  ui: UiState,
+  startRun: (config: RunConfig) => void,
+  saveState?: () => void,
+): void {
+  const prefs = loadPrefs();
   const root = $('app');
   const play = $<HTMLButtonElement>('play');
   const playLabel = $('play-label');
@@ -48,7 +57,7 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
   const speedOut = $<HTMLOutputElement>('speed-out');
   const mode = $('mode');
   const seed = $<HTMLInputElement>('seed');
-  const seedCount = $<HTMLSelectElement>('seed-count');
+  const seedCountBoxes = [...$('seed-counts').querySelectorAll<HTMLInputElement>('input')];
   const rows = $<HTMLInputElement>('rows');
   const cols = $<HTMLInputElement>('cols');
   const crop = $<HTMLInputElement>('crop');
@@ -57,6 +66,17 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
   const undoBtn = $<HTMLButtonElement>('undo');
   const editedNote = $('edited-note');
   const zoomLabel = $<HTMLOutputElement>('zoom-out-label');
+  const curves = $<HTMLInputElement>('set-curves');
+  const depthInterval = $<HTMLSelectElement>('set-depth-interval');
+  const lineScale = $<HTMLInputElement>('line-scale');
+  const lineScaleOut = $<HTMLOutputElement>('line-scale-out');
+  const showUserEdges = $<HTMLInputElement>('show-user-edges');
+  const exportScale = $<HTMLSelectElement>('export-scale');
+  const exportSize = $<HTMLOutputElement>('export-size');
+  const brushCycle = $<HTMLInputElement>('brush-cycle');
+  const brushHealth = $<HTMLInputElement>('brush-health');
+  const cyclesWrap = $('stat-cycles-wrap');
+  const cyclesOut = $('stat-cycles');
   const rules: [string, keyof SimSettings][] = [
     ['set-trim', 'trim'],
     ['set-mutate-color', 'mutateColor'],
@@ -111,16 +131,17 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
   const syncInputsFromConfig = () => {
     const c = app.config;
     seed.value = String(c.seed);
-    const counts = c.settings.seedCounts;
-    seedCount.value = counts && counts.length === 1 ? String(counts[0]) : 'any';
+    const counts = c.settings.seedCounts ?? DEFAULT_SETTINGS.seedCounts;
+    for (const b of seedCountBoxes) b.checked = counts.includes(Number(b.value) as SeedCount);
     rows.value = String(c.rows);
     cols.value = String(c.cols);
   };
 
   const formConfig = (): RunConfig => {
     const settings = { ...app.config.settings, mode: app.sim.mode };
-    if (seedCount.value === 'any') delete settings.seedCounts;
-    else settings.seedCounts = [Number(seedCount.value) as SeedCount];
+    const counts = seedCountBoxes.filter((b) => b.checked).map((b) => Number(b.value) as SeedCount);
+    if (counts.length === 0 || counts.length === 4) delete settings.seedCounts;
+    else settings.seedCounts = counts;
     return {
       seed: clampInt(seed.value, 0, 0xffffffff, app.config.seed),
       rows: clampInt(rows.value, 10, 1000, app.config.rows),
@@ -129,8 +150,13 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
     };
   };
 
-  const reseed = () => startRun({ ...formConfig(), seed: randomSeed() });
-  const restart = () => startRun(formConfig());
+  const begin = (config: RunConfig) => {
+    savePrefs({ rows: config.rows, cols: config.cols, settings: config.settings });
+    startRun(config);
+  };
+  const reseed = () => begin({ ...formConfig(), seed: randomSeed() });
+  const restart = () => begin(formConfig());
+  const saveSettings = () => savePrefs({ settings: app.config.settings });
   const undo = () => {
     if (app.undo()) {
       ui.overlay.anchor = null;
@@ -144,9 +170,15 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
     app.pause();
     app.stepOnce();
   });
-  speed.addEventListener('input', () => app.setSpeed(sliderToSpeed(Number(speed.value))));
+  speed.addEventListener('input', () => {
+    app.setSpeed(sliderToSpeed(Number(speed.value)));
+    savePrefs({ speed: app.speed });
+  });
   for (const b of mode.querySelectorAll<HTMLButtonElement>('button')) {
-    b.addEventListener('click', () => app.setMode(b.dataset.value as GrowthMode));
+    b.addEventListener('click', () => {
+      app.setMode(b.dataset.value as GrowthMode);
+      saveSettings();
+    });
   }
   for (const b of tool.querySelectorAll<HTMLButtonElement>('button')) {
     b.addEventListener('click', () => setTool(b.dataset.value as Tool));
@@ -155,7 +187,89 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
     const el = $<HTMLInputElement>(id);
     el.addEventListener('change', () => {
       app.setSettings({ [key]: el.checked });
+      saveSettings();
       if (key === 'consume') app.notify?.('Consume takes effect when you restart the run.');
+    });
+  }
+  curves.addEventListener('change', () => {
+    app.setSettings({ curves: curves.checked });
+    saveSettings();
+  });
+  depthInterval.addEventListener('change', () => {
+    app.setSettings({ depthColorInterval: Number(depthInterval.value) });
+    saveSettings();
+  });
+  // Seed symmetry: kept in the run config; used by the next New seed / Restart / Add seeds.
+  for (const b of seedCountBoxes) {
+    b.addEventListener('change', () => {
+      if (!seedCountBoxes.some((x) => x.checked)) {
+        b.checked = true;
+        app.notify?.('Keep at least one seed pattern.');
+        return;
+      }
+      const counts = seedCountBoxes.filter((x) => x.checked).map((x) => Number(x.value) as SeedCount);
+      app.setSettings({ seedCounts: counts });
+      saveSettings();
+    });
+  }
+  $('add-seeds').addEventListener('click', () => app.addSeeds());
+
+  // Cycle length (Java CustomLineForm "Cycle Base?"): the brush health becomes the cycle length.
+  const syncCycle = () => app.setCycleBase(brushCycle.checked ? clampInt(brushHealth.value, 1, 100000, 50) : 0);
+  brushCycle.addEventListener('change', syncCycle);
+  brushHealth.addEventListener('change', () => {
+    if (brushCycle.checked) syncCycle();
+  });
+
+  // View: line thickness and user-placed edge lines.
+  const applyLineScale = () => {
+    const v = Number(lineScale.value) / 100;
+    app.renderer.lineScale = v;
+    lineScaleOut.textContent = `${Math.round(v * 100)}%`;
+  };
+  lineScale.value = String(Math.round((prefs.lineScale ?? 1) * 100));
+  applyLineScale();
+  lineScale.addEventListener('input', () => {
+    applyLineScale();
+    savePrefs({ lineScale: app.renderer.lineScale });
+  });
+  showUserEdges.checked = prefs.showUserEdges ?? true;
+  app.renderer.showUserEdges = showUserEdges.checked;
+  showUserEdges.addEventListener('change', () => {
+    app.renderer.showUserEdges = showUserEdges.checked;
+    savePrefs({ showUserEdges: showUserEdges.checked });
+  });
+  if (typeof prefs.showNodes === 'boolean') ui.overlay.showNodes = prefs.showNodes;
+  if (typeof prefs.speed === 'number' && prefs.speed > 0) app.setSpeed(prefs.speed);
+
+  // Export resolution (replaces Java's "Calculate grid size": any size, sharp).
+  if (prefs.exportScale && [1, 2, 4, 8].includes(prefs.exportScale)) exportScale.value = String(prefs.exportScale);
+  const updateExportSize = () => {
+    const k = Number(exportScale.value);
+    const p = app.renderer.cellPitch;
+    const w = (app.sim.cols - 1) * p * k;
+    const h = (app.sim.rows - 1) * p * k;
+    exportSize.textContent = `${w.toLocaleString('en-US')} × ${h.toLocaleString('en-US')} px`;
+  };
+  exportScale.addEventListener('change', () => {
+    updateExportSize();
+    savePrefs({ exportScale: Number(exportScale.value) });
+  });
+
+  // Draw card fields are remembered too.
+  const brushIds = ['brush-color', 'brush-symmetry', 'brush-health', 'brush-clock', 'brush-mutation', 'brush-edge'];
+  for (const id of brushIds) {
+    const el = $<HTMLInputElement>(id);
+    const v = prefs.brush?.[id];
+    if (typeof v === 'boolean' && el.type === 'checkbox') el.checked = v;
+    else if (typeof v === 'string' && el.type !== 'checkbox') el.value = v;
+    el.addEventListener('change', () => {
+      const brush: Record<string, string | boolean> = {};
+      for (const k of brushIds) {
+        const e = $<HTMLInputElement>(k);
+        brush[k] = e.type === 'checkbox' ? e.checked : e.value;
+      }
+      savePrefs({ brush });
     });
   }
   $('reseed').addEventListener('click', reseed);
@@ -169,13 +283,15 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
   $('zoom-out').addEventListener('click', () => app.renderer.zoomCenter(0.8));
   $('fit').addEventListener('click', () => app.renderer.fit());
   $('toggle-panel').addEventListener('click', togglePanel);
-  nodesBtn.addEventListener('click', () => {
+  const toggleNodes = () => {
     ui.overlay.showNodes = !ui.overlay.showNodes;
+    savePrefs({ showNodes: ui.overlay.showNodes });
     ui.emit();
-  });
+  };
+  nodesBtn.addEventListener('click', toggleNodes);
   $('export').addEventListener('click', async () => {
     const step = app.sim.stepCount;
-    const blob = await app.toBlob({ cropToPattern: crop.checked });
+    const blob = await app.toBlob({ cropToPattern: crop.checked, scale: Number(exportScale.value) });
     downloadBlob(blob, `kaleidoscope-${app.config.seed}-${app.sim.mode}-step${step}.png`);
   });
 
@@ -188,19 +304,32 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
       e.preventDefault();
       return;
     }
+    // Java: Ctrl+S saved the state.
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 's' && saveState) {
+      saveState();
+      e.preventDefault();
+      return;
+    }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     switch (e.key) {
       case ' ': app.toggle(); break;
-      case 's': case 'S': case '.': app.pause(); app.stepOnce(); break;
+      case 's': case 'S': case '.': case 'ArrowRight': app.pause(); app.stepOnce(); break;
       case 'r': case 'R': reseed(); break;
       case 'f': case 'F': app.renderer.fit(); break;
-      case '+': case '=': app.renderer.zoomCenter(1.25); break;
-      case '-': case '_': app.renderer.zoomCenter(0.8); break;
+      case '+': case '=': case 'q': case 'Q': app.renderer.zoomCenter(1.25); break;
+      case '-': case '_': case 'a': case 'A': app.renderer.zoomCenter(0.8); break;
       case 'd': case 'D': setTool(ui.tool === 'draw' ? 'pan' : 'draw'); break;
       case 'v': case 'V': setTool('pan'); break;
-      case 'g': case 'G': ui.overlay.showNodes = !ui.overlay.showNodes; ui.emit(); break;
+      case 'g': case 'G': toggleNodes(); break;
       case '[': togglePanel(); break;
       case 'Escape':
+        if (ui.pick) {
+          const done = ui.pick;
+          ui.pick = null;
+          app.renderer.canvas.classList.remove('picking');
+          done(null);
+          break;
+        }
         if (!ui.overlay.anchor) return;
         ui.overlay.anchor = null;
         ui.overlay.mirrors = [];
@@ -234,6 +363,12 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
       b.setAttribute('aria-checked', String(b.dataset.value === app.sim.mode));
     }
     for (const [id, key] of rules) $<HTMLInputElement>(id).checked = Boolean(app.sim.settings[key]);
+    curves.checked = app.sim.settings.curves;
+    depthInterval.value = String(app.sim.settings.depthColorInterval);
+    if (brushCycle.checked && app.cycleBase === 0) queueMicrotask(syncCycle);
+    cyclesWrap.hidden = app.cycleBase <= 0;
+    if (app.cycleBase > 0) cyclesOut.textContent = app.cycles.toLocaleString();
+    updateExportSize();
     statStep.textContent = app.sim.stepCount.toLocaleString();
     statLines.textContent = app.renderer.lineCount.toLocaleString();
     statDirty.textContent = app.renderer.lastDirtyCells.toLocaleString();
@@ -271,7 +406,7 @@ export function mountControls(app: App, ui: UiState, startRun: (config: RunConfi
 }
 
 /** Line settings for drawn lines, read from the Draw card. */
-function brushInfo(): { info: LineInfo; symmetry: Symmetry } {
+export function brushInfo(): { info: LineInfo; symmetry: Symmetry } {
   const color = Number.parseInt($<HTMLInputElement>('brush-color').value.slice(1), 16) || 0;
   return {
     info: {
@@ -279,7 +414,7 @@ function brushInfo(): { info: LineInfo; symmetry: Symmetry } {
       reproductionClock: clampInt($<HTMLInputElement>('brush-clock').value, 1, 100000, 1),
       mutationPercentage: clampInt($<HTMLInputElement>('brush-mutation').value, 0, 20000, 0),
       color,
-      edge: false,
+      edge: $<HTMLInputElement>('brush-edge').checked,
     },
     symmetry: Number($<HTMLSelectElement>('brush-symmetry').value) as Symmetry,
   };
@@ -336,6 +471,13 @@ export function mountCanvasInput(app: App, ui: UiState): void {
   canvas.addEventListener('pointerdown', (e) => {
     canvas.setPointerCapture(e.pointerId);
     const p = local(e);
+    if (ui.pick && e.button === 0) {
+      const done = ui.pick;
+      ui.pick = null;
+      canvas.classList.remove('picking');
+      done(r.cellAt(p.x, p.y));
+      return;
+    }
     if (ui.tool === 'draw' && e.button === 0 && pointers.size === 0) {
       const cell = r.cellAt(p.x, p.y);
       if (!cell) return;
@@ -358,7 +500,7 @@ export function mountCanvasInput(app: App, ui: UiState): void {
     const cell = r.cellAt(p.x, p.y);
     cellOut.textContent = cell ? `${cell.col}, ${cell.row}` : '–';
     const h = ui.overlay.hover;
-    if ((h?.row !== cell?.row || h?.col !== cell?.col) && (ui.tool === 'draw' || ui.overlay.showNodes)) {
+    if ((h?.row !== cell?.row || h?.col !== cell?.col) && (ui.tool === 'draw' || ui.overlay.showNodes || ui.pick)) {
       ui.overlay.hover = cell;
       r.invalidateView();
     }

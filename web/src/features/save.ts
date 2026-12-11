@@ -144,6 +144,8 @@ export interface LegacyLine {
 export interface LegacySave {
   cols: number;
   rows: number;
+  /** The two numbers on the first line, as written. */
+  header: [number, number];
   globals: {
     spacing?: number;
     pointSize?: number;
@@ -157,7 +159,10 @@ export interface LegacySave {
     mutateHealth?: boolean;
     growthMode?: number;
   };
+  /** Unique lines (each Java line is written once per end). */
   lines: LegacyLine[];
+  /** Every row as written: one directed half per row, in the Java node and connection order. */
+  halves: LegacyLine[];
 }
 
 const GLOBAL_KEYS: Record<string, [keyof LegacySave['globals'], 'int' | 'bool']> = {
@@ -200,16 +205,13 @@ export function parseLsv(text: string): LegacySave {
   }
   const seen = new Set<string>();
   const lines: LegacyLine[] = [];
+  const halves: LegacyLine[] = [];
   for (; i < rows.length; i++) {
     const t = rows[i].trim().split(/\s+/);
     if (t.length < 16) continue;
     const n = t.map(Number);
     const [x1, y1, x2, y2] = n;
-    const key = [x1, y1, x2, y2].join(',');
-    const rev = [x2, y2, x1, y1].join(',');
-    if (seen.has(key) || seen.has(rev)) continue;
-    seen.add(key);
-    lines.push({
+    const line: LegacyLine = {
       x1,
       y1,
       x2,
@@ -226,7 +228,13 @@ export function parseLsv(text: string): LegacySave {
       curve: t[13] === 'true',
       curveDirection: n[14],
       curveSeverity: n[15],
-    });
+    };
+    halves.push(line);
+    const key = [x1, y1, x2, y2].join(',');
+    const rev = [x2, y2, x1, y1].join(',');
+    if (seen.has(key) || seen.has(rev)) continue;
+    seen.add(key);
+    lines.push(line);
   }
-  return { cols: header[0], rows: header[1], globals, lines };
+  return { cols: header[0], rows: header[1], header: [header[0], header[1]], globals, lines, halves };
 }

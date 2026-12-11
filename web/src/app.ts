@@ -4,6 +4,7 @@
  * to this object instead of to each other. Implements the features' AppHandle.
  */
 import type { AppHandle } from './features';
+import type { LegacySave } from './features/save';
 import { createRun, Simulation, watchMutations, type GrowthMode, type LineInfo, type RunConfig, type SimSettings, type SimSnapshot, type StepDiff } from './sim';
 import { Renderer, type View } from './render/renderer';
 
@@ -64,12 +65,20 @@ export class App implements AppHandle {
   private readonly stepListeners = new Set<StepListener>();
   private readonly changeListeners = new Set<() => void>();
   notify?: (msg: string) => void;
+  /** Set by main.ts (features hooks). */
+  outputStats?: () => void;
+  importLegacy?: (save: LegacySave) => void;
   /** While > 0, out-of-step sim changes don't rebuild the picture (see batch()). */
   private batching = 0;
   private batchDirty = false;
   private undoStack: SimSnapshot[] = [];
   /** True once the user has drawn on or cleared this run (share links can't replay that). */
   edited = false;
+  /**
+   * Java Graph.cycleBase: steps per "cycle", set from a drawn line's health
+   * ("Set cycle length"). 0 = no cycle counter. Cleared by a new run, like Java's reset().
+   */
+  cycleBase = 0;
 
   constructor(canvas: HTMLCanvasElement, config: RunConfig, stepTo = 0) {
     this.renderer = new Renderer(canvas);
@@ -155,7 +164,38 @@ export class App implements AppHandle {
   }
 
   viewState(): Record<string, unknown> {
-    return { ...this.renderer.view, speed: this.speed };
+    return { ...this.renderer.view, speed: this.speed, cycleBase: this.cycleBase };
+  }
+
+  /** Java Graph.cycleCount: whole cycles so far (0 when no cycle length is set). */
+  get cycles(): number {
+    return this.cycleBase > 0 ? Math.floor(this._sim.stepCount / this.cycleBase) : 0;
+  }
+
+  setCycleBase(steps: number): void {
+    this.cycleBase = Math.max(0, Math.floor(steps));
+    this.emitChange();
+  }
+
+  /**
+   * Java "Set up starting coloring book seed": add symmetric seed lines to the
+   * grid as it stands, without clearing it. Undoable.
+   */
+  addSeeds(): void {
+    this.beginEdit();
+    this._sim.generateSeeds();
+    this.edited = true;
+    this.emitChange();
+  }
+
+  /** Replace the sim with one built outside a seeded run (old .lsv saves). Not reproducible from a link. */
+  installImported(sim: Simulation, config: RunConfig, cycleBase = 0): void {
+    this.pause();
+    this.install(sim, config);
+    this.edited = true;
+    this.cycleBase = cycleBase;
+    this.renderer.fit();
+    this.emitChange();
   }
 
   /** PNG of the grid (Java "trimmed" image). Pixels are taken now; encoding finishes later. */
@@ -289,6 +329,7 @@ export class App implements AppHandle {
     if (!keepHistory) {
       this.undoStack = [];
       this.edited = false;
+      this.cycleBase = 0;
     }
     this._sim = sim;
     this._config = { ...config, rows: sim.rows, cols: sim.cols, settings: { ...config.settings } };
@@ -313,6 +354,8 @@ export class App implements AppHandle {
     }
     const speed = num('speed');
     if (speed !== undefined) this.setSpeed(speed);
+    const cycleBase = num('cycleBase');
+    this.cycleBase = cycleBase !== undefined && cycleBase > 0 ? Math.floor(cycleBase) : 0;
   }
 
   private doStep(): void {
