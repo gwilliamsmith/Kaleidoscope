@@ -95,12 +95,25 @@ function gaussian(rng: JavaRandom): number {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
-/** Mutate `genes[off..off+GENE_COUNT)` in place. */
-export function mutateGenome(genes: Float32Array, off: number, rng: JavaRandom, size: number): void {
+/** Correlation between lifespan and growth delay changes when they are linked. */
+export const PACE_LINK = 0.8;
+
+/**
+ * Mutate `genes[off..off+GENE_COUNT)` in place. With `linkedPace`, lifespan and growth
+ * delay change together: one coin flip for the pair, and the delay's step follows the
+ * lifespan's with correlation PACE_LINK (live longer, grow slower).
+ */
+export function mutateGenome(genes: Float32Array, off: number, rng: JavaRandom, size: number, linkedPace = false): void {
+  const step = MUTATION_SIGMA * size;
   for (let i = 0; i < GENE_COUNT; i++) {
+    if (linkedPace && i === G.delay) continue;
     if (rng.nextDouble() >= GENE_CHANGE_CHANCE) continue;
-    const n = normGene(i, genes[off + i]) + gaussian(rng) * MUTATION_SIGMA * size;
-    genes[off + i] = denormGene(i, n);
+    const z = gaussian(rng);
+    genes[off + i] = denormGene(i, normGene(i, genes[off + i]) + z * step);
+    if (linkedPace && i === G.lifespan) {
+      const zd = PACE_LINK * z + Math.sqrt(1 - PACE_LINK * PACE_LINK) * gaussian(rng);
+      genes[off + G.delay] = denormGene(G.delay, normGene(G.delay, genes[off + G.delay]) + zd * step);
+    }
   }
 }
 

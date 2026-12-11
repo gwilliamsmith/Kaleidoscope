@@ -61,6 +61,16 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     app.setSettings({ fights: fights.checked });
     saveSettings();
   });
+  const age = $<HTMLInputElement>('evo-age');
+  const pace = $<HTMLInputElement>('evo-pace');
+  age.addEventListener('change', () => {
+    app.setSettings({ ageWeakens: age.checked });
+    saveSettings();
+  });
+  pace.addEventListener('change', () => {
+    app.setSettings({ linkedPace: pace.checked });
+    saveSettings();
+  });
 
   pop.innerHTML = `
     <div class="evo-section">Gene averages over time <small>(band = spread; click to colour by it)</small></div>
@@ -98,6 +108,9 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     size.value = String(Math.round(s.mutationSize * 4));
     sizeOut.textContent = `${s.mutationSize.toFixed(2)}×`;
     fights.checked = s.fights;
+    age.checked = s.ageWeakens;
+    age.disabled = !s.fights;
+    pace.checked = s.linkedPace;
 
     if (app.sim !== lastSim) {
       lastSim = app.sim;

@@ -39,6 +39,13 @@ export interface SimSettings {
   mutationSize: number;
   /** Evolution mode: aggressive children can fight their way into another family's node. Default true. */
   fights: boolean;
+  /**
+   * Evolution mode: a defender's strength falls as it uses up its health, and a child that
+   * wins a fight takes half the defender's remaining health. Default true.
+   */
+  ageWeakens: boolean;
+  /** Evolution mode: lifespan and growth delay mutate together (soft link, correlation PACE_LINK). Default true. */
+  linkedPace: boolean;
 }
 
 export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
@@ -54,6 +61,8 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   speciationThreshold: 0.15,
   mutationSize: 1,
   fights: true,
+  ageWeakens: true,
+  linkedPace: true,
 });
 
 export interface SimConfig {

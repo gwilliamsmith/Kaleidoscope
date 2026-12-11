@@ -89,6 +89,8 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   out.speciationThreshold = num(out.speciationThreshold, 0, 1, DEFAULT_SETTINGS.speciationThreshold);
   out.mutationSize = num(out.mutationSize, 0, 5, DEFAULT_SETTINGS.mutationSize);
   out.fights = out.fights === undefined ? DEFAULT_SETTINGS.fights : Boolean(out.fights);
+  out.ageWeakens = out.ageWeakens === undefined ? DEFAULT_SETTINGS.ageWeakens : Boolean(out.ageWeakens);
+  out.linkedPace = out.linkedPace === undefined ? DEFAULT_SETTINGS.linkedPace : Boolean(out.linkedPace);
   return out;
 }
 
@@ -491,7 +493,7 @@ export class Simulation {
     for (let i = 0; i < GC; i++) child[i] = this.genes[pg + i];
     let family = parentFamily;
     if (this.rng.nextDouble() < child[G.mutability]) {
-      mutateGenome(child, 0, this.rng, this._settings.mutationSize);
+      mutateGenome(child, 0, this.rng, this._settings.mutationSize, this._settings.linkedPace);
       const founder = this.founderOf(parentFamily, this.genes, pg);
       const threshold = this._settings.speciationThreshold;
       if (threshold > 0 && genomeDistance(child, 0, founder, 0) > threshold) {
@@ -502,6 +504,7 @@ export class Simulation {
 
     // Fights: an aggressive child growing into a node held by another family.
     const aggression = child[G.aggression];
+    let stolen = 0;
     if (this._settings.fights && aggression > 0 && this.deg[t] > 0) {
       const base = t * MAX_DEGREE;
       let defender = -1;
@@ -513,16 +516,22 @@ export class Simulation {
         }
       }
       if (defender >= 0) {
-        const d = this.genes[defender * GC + G.aggression];
-        if (this.rng.nextDouble() >= aggression / (aggression + d + 0.5)) return; // lost: no child
+        let defence = this.genes[defender * GC + G.aggression] + 0.5;
+        const left = Math.max(0, this.healthOf(t, defender));
+        if (this._settings.ageWeakens) {
+          // Old lines (little health left) defend worse.
+          defence *= Math.max(0.05, Math.min(1, left / Math.max(1, this.startHealth[defender])));
+        }
+        if (this.rng.nextDouble() >= aggression / (aggression + defence)) return; // lost: no child
         // Won: the defending line is removed. The child only keeps growing if that left the node empty.
         this.disconnect(t, this.to[defender]);
+        if (this._settings.ageWeakens) stolen = Math.round(left / 2);
       }
     }
 
     const { health, delay } = this.tradeOffs(child, appetite, bite);
     const gti: Gti = {
-      startHealth: Math.max(1, Math.round(health)),
+      startHealth: health + stolen,
       color: genomeColor(child),
       mutationPercentage: Math.round(child[G.mutability] * MUTATION_DIVISOR),
       reproductionClock: delay,
