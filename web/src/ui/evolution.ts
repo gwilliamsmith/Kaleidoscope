@@ -98,6 +98,12 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
   const free = $<HTMLInputElement>('evo-free');
   const ageing = $<HTMLInputElement>('evo-ageing');
   const ageingOut = $<HTMLOutputElement>('evo-ageing-out');
+  const sen = $<HTMLInputElement>('evo-sen');
+  const senOut = $<HTMLOutputElement>('evo-sen-out');
+  sen.addEventListener('input', () => {
+    app.setSettings({ senescence: Number(sen.value) / 4 });
+    saveSettings();
+  });
   const litter = $<HTMLInputElement>('evo-litter');
   const litterOut = $<HTMLOutputElement>('evo-litter-out');
   const crowd = $<HTMLInputElement>('evo-crowd');
@@ -191,6 +197,8 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     free.checked = s.freeGrowth;
     ageing.value = String(Math.round(s.ageing * 2));
     ageingOut.textContent = s.ageing > 1 ? `${s.ageing}×` : 'Off';
+    sen.value = String(Math.round(s.senescence * 4));
+    senOut.textContent = s.senescence > 0 ? `${s.senescence.toFixed(2)}×` : 'Off';
     litter.value = String(Math.round(s.litterExponent * 20));
     litterOut.textContent = s.litterExponent >= 1 ? 'Linear' : `n^${s.litterExponent.toFixed(2)}`;
     crowd.checked = s.crowdingCosts;

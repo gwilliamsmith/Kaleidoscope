@@ -83,6 +83,12 @@ export interface SimSettings {
   /** Evolution mode: health lost per step past maturity (1 = no ageing). Default 2. */
   ageing: number;
   /**
+   * Evolution mode: how fast ageing speeds up. Past maturity a line loses
+   * ageing x (1 + senescence x age / 50) health per step (age from birth), so extra lifespan
+   * buys less and less time. 0: ageing stays flat. Default 1.
+   */
+  senescence: number;
+  /**
    * Evolution mode: a litter of n children costs n^litterExponent times one child's price,
    * so each extra child is cheaper than the last (1 = linear). Default 0.6.
    */
@@ -113,6 +119,7 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   seekRange: 'wide',
   freeGrowth: true,
   ageing: 2,
+  senescence: 1,
   litterExponent: 0.6,
   crowdingCosts: true,
 });
@@ -202,8 +209,14 @@ export interface SimSnapshot {
   families?: FamilyRecord[];
   /** Evolution: each half's age in steps, same order as `halves`. Missing in older saves. */
   ages?: number[];
-  /** Evolution: decay ticks until each half matures (null = never ages), same order as `halves`. */
-  matureIn?: (number | null)[];
+  /** Evolution: internal decay clock, so ageing lines reload exactly. */
+  decayTick?: number;
+  /** Evolution: decay tick each half matures at (null = never ages), same order as `halves`. */
+  matureAt?: (number | null)[];
+  /** Evolution: decay tick each half dies at (null for edges), same order as `halves`. */
+  dieAt?: (number | null)[];
+  /** Evolution: each half's ageing rate and speed-up, as pairs [k, c] in `halves` order. */
+  ageRates?: number[];
   /** Seed of the Evolution terrain map, once one was made. */
   terrainSeed?: number;
 }

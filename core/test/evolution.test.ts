@@ -123,6 +123,23 @@ describe('Evolution mode', () => {
     for (const l of k) expect(Math.max(l.fromCol, l.toCol)).toBe(12);
   });
 
+  it('ages faster and faster with senescence', () => {
+    const lifeOfFirstChild = (senescence: number) => {
+      const sim = lone({ branch: 1, symmetry: 0, lifespan: 1000 }, { senescence, crowdingCosts: false, reproductionCost: 0 });
+      const kid = eastKids(sim)[0];
+      const bornAt = sim.stepCount;
+      for (let i = 0; i < 3000; i++) {
+        sim.step();
+        if (![...sim.lines()].some((l) => l.id === kid.id)) return sim.stepCount - bornAt;
+      }
+      return Infinity;
+    };
+    const flat = lifeOfFirstChild(0);
+    const fast = lifeOfFirstChild(1);
+    expect(flat).toBeGreaterThan(400); // ~1000 health at 2 per step past maturity
+    expect(fast).toBeLessThan(flat / 2);
+  });
+
   it('makes a terrain map on demand and keeps it through snapshots', () => {
     const sim = make();
     expect(sim.terrainAt(10, 10)).toBeNull();

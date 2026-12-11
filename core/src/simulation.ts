@@ -47,6 +47,8 @@ const GC = GENE_COUNT;
  */
 const PEAK_FERTILITY = 1.5;
 const FERTILITY_SCALING = 0.7;
+/** Evolution: with senescence 1, a line's ageing drain grows by its base rate every this many steps of age. */
+const SENESCENCE_SPAN = 50;
 /** Evolution: fertility of lines well past maturity, as a share of their peak. */
 const LATE_FERTILITY = 0.1;
 /** Evolution: seek multiplies a candidate's weight by exp(SEEK_GAIN x seek x enemy share). */
@@ -79,6 +81,9 @@ interface Gti {
   goff: number;
   /** Evolution: steps until this line matures and starts ageing. Missing: never ages. */
   matureAge?: number;
+  /** Evolution: health lost per step just after maturity, and how fast that grows (see ageLoss). */
+  ageK?: number;
+  ageC?: number;
 }
 
 function toGti(info: LineInfo): Gti {
@@ -118,6 +123,7 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   for (const k of ['crowdingCosts', 'freeGrowth'] as const) out[k] = out[k] === undefined ? DEFAULT_SETTINGS[k] : Boolean(out[k]);
   if (!['off', 'node', 'near', 'wide'].includes(out.seekRange)) out.seekRange = DEFAULT_SETTINGS.seekRange;
   out.ageing = num(out.ageing, 1, 4, DEFAULT_SETTINGS.ageing);
+  out.senescence = num(out.senescence, 0, 4, DEFAULT_SETTINGS.senescence);
   out.litterExponent = num(out.litterExponent, 0.2, 1, DEFAULT_SETTINGS.litterExponent);
   delete (out as { seek?: unknown }).seek;
   return out;
@@ -174,6 +180,9 @@ export class Simulation {
   private readonly born: Float64Array;
   /** Decay tick at which each half matures and starts ageing (Infinity: never, as in Java). */
   private readonly matureTick: Float64Array;
+  /** Ageing per half: loss over t steps past maturity is ageK t + ageC t^2. */
+  private readonly ageK: Float64Array;
+  private readonly ageC: Float64Array;
 
   /** Evolution family tree, by family id. */
   private families = new Map<number, FamilyRecord>();
@@ -235,6 +244,8 @@ export class Simulation {
     this.genes = new Float32Array(h * GC);
     this.born = new Float64Array(h);
     this.matureTick = new Float64Array(h).fill(Infinity);
+    this.ageK = new Float64Array(h).fill(1);
+    this.ageC = new Float64Array(h);
   }
 
   /**
@@ -654,7 +665,7 @@ export class Simulation {
       depthColorIndex: 0,
       gsrc: child,
       goff: 0,
-      matureAge: this._settings.ageing > 1 ? maturity : undefined,
+      ...this.ageingFor(maturity),
     };
     const curve = child[G.curve];
     this.biconnect(node, t, gti, curve > 0.05 ? 1 : 0, curve * 1.1);
@@ -746,7 +757,7 @@ export class Simulation {
    * How genes turn into a child's start health. Every advantage has a cost, so no gene
    * simply runs to its maximum:
    * - the parent pays for each child (reproduction cost, cheaper per child in big litters);
-   * - past maturity a line ages (loses `ageing` health per step instead of 1);
+   * - past maturity a line ages, faster and faster (see ageingFor);
    * - aggression and appetite cost health; food eaten adds health;
    * - with body genes, thick (armoured) lines live shorter (health / sqrt(thickness));
    * - with terrain, a genome that misfits its ground (see terrainPreference) starts weaker;
@@ -764,6 +775,20 @@ export class Simulation {
     }
     const health = child[G.lifespan] * armour * niche * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) + bite * 3;
     return Math.max(1, Math.round(health));
+  }
+
+  /**
+   * Ageing for a new Evolution line maturing at `maturity`. Past maturity it loses
+   * ageing x (1 + senescence x age / SENESCENCE_SPAN) health per step, where age counts from
+   * birth, so the drain speeds up the longer a line lives and late maturers start ageing
+   * already fast. Integrated, the loss over t steps past maturity is ageK t + ageC t^2.
+   * (Scaling the speed-up by maturity instead just made lines delay maturity; measured Dec 11.)
+   */
+  private ageingFor(maturity: number): Pick<Gti, 'matureAge' | 'ageK' | 'ageC'> {
+    const a = this._settings.ageing;
+    const sn = this._settings.senescence / SENESCENCE_SPAN;
+    if (a <= 1 && sn <= 0) return {};
+    return { matureAge: maturity, ageK: a * (1 + sn * maturity), ageC: (a * sn) / 2 };
   }
 
   /** The founder genome of a family, recording one (from `genes` at `off`) the first time a family is seen. */
@@ -842,9 +867,13 @@ export class Simulation {
     const tick = this.decayTick;
     const tm = this.matureTick[s];
     if (tm === Infinity || d <= tm) return d - tick;
-    // Evolution ageing: past maturity health drains `ageing` per step.
-    const k = this._settings.ageing;
-    return tick >= tm ? k * (d - tick) : tm - tick + k * (d - tm);
+    // Evolution ageing: past maturity health drains faster and faster (see ageLoss).
+    const k = this.ageK[s];
+    const c = this.ageC[s];
+    const full = k * (d - tm) + c * (d - tm) * (d - tm);
+    if (tick <= tm) return tm - tick + full;
+    const t = tick - tm;
+    return full - (k * t + c * t * t);
   }
 
   /** Store half `s`'s health and, for the primary half of a decaying line, schedule its death. */
@@ -858,9 +887,20 @@ export class Simulation {
     const tm = this.matureTick[s];
     let d = health + tick;
     if (tm !== Infinity && d > tm) {
-      const k = this._settings.ageing;
-      d = tick >= tm ? tick + health / k : tm + (health - (tm - tick)) / k;
+      // Health still to lose past maturity, then the age at which it is gone.
+      const k = this.ageK[s];
+      const c = this.ageC[s];
+      const t0 = Math.max(0, tick - tm);
+      const left = health - Math.max(0, tm - tick) + k * t0 + c * t0 * t0;
+      const t = c > 0 ? (-k + Math.sqrt(k * k + 4 * c * left)) / (2 * c) : left / k;
+      d = tm + t;
     }
+    this.storeDeath(node, s, d);
+  }
+
+  /** Store the decay tick half `s` dies on and, for a primary half, schedule its death. */
+  private storeDeath(node: number, s: number, d: number): void {
+    const tick = this.decayTick;
     this.health[s] = d;
     if (this.flags[s] & FLAG_PRIMARY) {
       // Health 0 or less dies on the next pass, like Java's decrement-then-check.
@@ -1048,6 +1088,8 @@ export class Simulation {
     for (let i = 0; i < GC; i++) genes[dst + i] = src[off + i];
     this.born[s] = this._stepCount;
     this.matureTick[s] = gti.matureAge === undefined ? Infinity : this.decayTick + gti.matureAge;
+    this.ageK[s] = gti.ageK ?? 1;
+    this.ageC[s] = gti.ageC ?? 0;
     this.setHealth(from, s, gti.startHealth);
     this.setDeg(from, d + 1);
     return true;
@@ -1091,6 +1133,8 @@ export class Simulation {
         lineId[j] = lineId[i];
         born[j] = born[i];
         matureTick[j] = matureTick[i];
+        this.ageK[j] = this.ageK[i];
+        this.ageC[j] = this.ageC[i];
       }
       this.genes.copyWithin((from - 1) * GC, from * GC, end * GC);
     }
@@ -1458,19 +1502,23 @@ export class Simulation {
     };
   }
 
-  private snapshotAges(): { ages: number[]; matureIn: (number | null)[] } {
+  private snapshotAges(): Pick<SimSnapshot, 'ages' | 'decayTick' | 'matureAt' | 'dieAt' | 'ageRates'> {
     const ages: number[] = [];
-    const matureIn: (number | null)[] = [];
+    const matureAt: (number | null)[] = [];
+    const dieAt: (number | null)[] = [];
+    const ageRates: number[] = [];
     const n = this.rows * this.cols;
     for (let node = 0; node < n; node++) {
       for (let k = 0; k < this.deg[node]; k++) {
         const s = node * MAX_DEGREE + k;
         ages.push(this._stepCount - this.born[s]);
         const tm = this.matureTick[s];
-        matureIn.push(tm === Infinity ? null : tm - this.decayTick);
+        matureAt.push(tm === Infinity ? null : tm);
+        dieAt.push(this.isEdgeHalf(node, s) ? null : this.health[s]);
+        ageRates.push(this.ageK[s], this.ageC[s]);
       }
     }
-    return { ages, matureIn };
+    return { ages, decayTick: this.decayTick, matureAt, dieAt, ageRates };
   }
 
   private snapshotGenes(): number[] {
@@ -1503,7 +1551,11 @@ export class Simulation {
     for (const f of snap.families ?? []) sim.families.set(f.id, { ...f, founder: [...f.founder] });
     if (typeof snap.terrainSeed === 'number') sim.terrainSeed = snap.terrainSeed;
     const ages = Array.isArray(snap.ages) && snap.ages.length === snap.halves.length ? snap.ages : null;
-    const matureIn = Array.isArray(snap.matureIn) && snap.matureIn.length === snap.halves.length ? snap.matureIn : null;
+    const rates = Array.isArray(snap.ageRates) && snap.ageRates.length === snap.halves.length * 2 ? snap.ageRates : null;
+    const ok = <T,>(a: T[] | undefined, len: number) => (Array.isArray(a) && a.length === len ? a : null);
+    const matureAt = ok(snap.matureAt, snap.halves.length);
+    const dieAt = ok(snap.dieAt, snap.halves.length);
+    if (typeof snap.decayTick === 'number' && matureAt && dieAt) sim.decayTick = snap.decayTick;
     for (let hi = 0; hi < snap.halves.length; hi++) {
       const h = snap.halves[hi];
       const node = h[0];
@@ -1524,9 +1576,13 @@ export class Simulation {
       sim.lineId[s] = h[13];
       for (let i = 0; i < GC; i++) sim.genes[s * GC + i] = genes ? genes[hi * GC + i] : def[i];
       sim.born[s] = ages ? sim._stepCount - ages[hi] : sim._stepCount;
-      const m = matureIn ? matureIn[hi] : null;
-      sim.matureTick[s] = typeof m === 'number' ? sim.decayTick + m : Infinity;
-      sim.setHealth(node, s, h[2]);
+      const m = matureAt ? matureAt[hi] : null;
+      sim.matureTick[s] = typeof m === 'number' ? m : Infinity;
+      sim.ageK[s] = rates ? rates[hi * 2] : sim._settings.ageing;
+      sim.ageC[s] = rates ? rates[hi * 2 + 1] : 0;
+      const die = dieAt ? dieAt[hi] : null;
+      if (typeof die === 'number' && !sim.isEdgeHalf(node, s)) sim.storeDeath(node, s, die);
+      else sim.setHealth(node, s, h[2]);
       sim.setDeg(node, d + 1);
     }
     return sim;

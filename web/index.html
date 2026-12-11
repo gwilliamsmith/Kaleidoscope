@@ -186,6 +186,10 @@
               <input id="evo-ageing" type="range" min="2" max="8" step="1" />
             </label>
             <label class="field">
+              <span class="label-row" title="How fast ageing speeds up with age. At 1, a line's ageing drain grows by its base rate every 50 steps it lives, so the longest lives end after a few hundred steps however high the lifespan gene. Off: ageing stays flat.">Ageing speed-up <output id="evo-sen-out"></output></span>
+              <input id="evo-sen" type="range" min="0" max="16" step="1" />
+            </label>
+            <label class="field">
               <span class="label-row" title="How a litter's cost grows with its size: n children cost n^a single children. 1: linear, each child costs the same. Lower: big litters get cheaper.">Litter cost curve <output id="evo-litter-out"></output></span>
               <input id="evo-litter" type="range" min="4" max="20" step="1" />
             </label>
