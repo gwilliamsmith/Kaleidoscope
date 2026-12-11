@@ -249,3 +249,8 @@ button.toggle[aria-pressed='true'] { color: var(--accent); }
 .evo-rgb button { padding: 1px 8px; font-size: 11px; }
 .evo-wheel[hidden], .evo-rgb[hidden] { display: none; }
 .evo-wheel canvas { display: block; width: 100%; max-width: 280px; aspect-ratio: 560 / 400; margin: 0 auto; color: var(--text); }
+
+/* Ground layer picker (terrain / food on the nodes) */
+.toolbar select.ground { font-size: 12px; padding: 3px 6px; background: transparent; border: 1px solid var(--border); border-radius: 6px; color: inherit; }
+.ground-legend { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); margin-left: 4px; }
+.ground-legend i { display: inline-block; width: 56px; height: 8px; border-radius: 4px; }

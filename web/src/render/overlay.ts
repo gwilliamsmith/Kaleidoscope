@@ -7,6 +7,7 @@
  * cell is too small on screen for dots to be useful.
  */
 import type { Renderer } from './renderer';
+import { drawGround, type GroundSource } from './ground';
 
 export interface Cell {
   row: number;
@@ -21,6 +22,8 @@ export interface OverlayState {
   anchor: Cell | null;
   /** Mirrored copies of the anchor (symmetry drawing), anchor excluded. */
   mirrors: Cell[];
+  /** Terrain or food shown on the nodes (Evolution). */
+  ground?: GroundSource;
 }
 
 /** Cells smaller than this (CSS px) hide the node dots. */
@@ -39,6 +42,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, r: Renderer, s: Overl
   const rows = r.gridRows;
   const cols = r.gridCols;
   if (!rows || !cols) return;
+
+  if (s.ground) drawGround(ctx, r, s.ground, colors.dark);
 
   if (s.showNodes && sp >= MIN_NODE_PITCH) {
     const w = r.canvas.clientWidth;
@@ -112,6 +117,8 @@ export function drawOverlay(ctx: CanvasRenderingContext2D, r: Renderer, s: Overl
 }
 
 export interface OverlayColors {
+  /** Dark canvas (decides how the ground layer blends). */
+  dark: boolean;
   node: string;
   axis: string;
   hover: string;
@@ -121,6 +128,7 @@ export interface OverlayColors {
 }
 
 export const DARK_OVERLAY_COLORS: OverlayColors = {
+  dark: true,
   node: '#7c869e',
   axis: '#b4bccd',
   hover: 'rgba(140, 160, 255, 0.95)',
@@ -130,6 +138,7 @@ export const DARK_OVERLAY_COLORS: OverlayColors = {
 };
 
 export const DEFAULT_OVERLAY_COLORS: OverlayColors = {
+  dark: false,
   node: '#5b6478',
   axis: '#2b3140',
   hover: 'rgba(80, 110, 230, 0.9)',

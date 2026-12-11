@@ -13,6 +13,8 @@ export interface Prefs {
   lineScale?: number;
   showUserEdges?: boolean;
   showNodes?: boolean;
+  /** What the nodes are coloured by (Evolution terrain or food). */
+  ground?: 'off' | 'terrain' | 'food';
   exportScale?: number;
   brush?: Record<string, string | boolean>;
   /** Evolution card colour lens. */

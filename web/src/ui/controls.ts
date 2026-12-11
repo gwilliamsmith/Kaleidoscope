@@ -3,6 +3,8 @@ import { randomSeed } from '../features';
 import { DARK_OVERLAY_COLORS, DEFAULT_OVERLAY_COLORS, drawOverlay, type Cell, type OverlayColors, type OverlayState } from '../render/overlay';
 import { DEFAULT_SETTINGS, type GrowthMode, type LineInfo, type RunConfig, type SeedCount, type SimSettings } from '../sim';
 import { loadPrefs, savePrefs } from '../prefs';
+import { foodColor, terrainColor } from '../evolution';
+import type { GroundMode } from '../render/ground';
 
 const $ = <T extends HTMLElement>(id: string) => {
   const el = document.getElementById(id);
@@ -295,6 +297,29 @@ export function mountControls(
     ui.emit();
   };
   nodesBtn.addEventListener('click', toggleNodes);
+
+  // Ground layer: colour nodes by Evolution terrain or food.
+  const groundSel = $<HTMLSelectElement>('ground');
+  const groundLegend = $('ground-legend');
+  const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
+  const setGround = (mode: GroundMode) => {
+    groundSel.value = mode;
+    if (mode === 'off') ui.overlay.ground = undefined;
+    else if (mode === 'terrain') ui.overlay.ground = { mode, sample: (r, c) => app.sim.terrainAt(r, c), color: terrainColor };
+    else ui.overlay.ground = { mode, sample: (r, c) => { const f = app.sim.evoFoodAt(r, c); return f == null ? null : f / app.sim.evoFoodTop; }, color: foodColor };
+    groundLegend.hidden = mode === 'off';
+    if (mode !== 'off') {
+      const col = mode === 'terrain' ? terrainColor : foodColor;
+      groundLegend.querySelector('i')!.setAttribute('style', `background:linear-gradient(90deg,${hex(col(0))},${hex(col(0.5))},${hex(col(1))})`);
+      groundLegend.querySelector('.lo')!.textContent = mode === 'terrain' ? 'barren' : 'empty';
+      groundLegend.querySelector('.hi')!.textContent = mode === 'terrain' ? 'rich' : 'full';
+    }
+    savePrefs({ ground: mode });
+    app.renderer.invalidateView();
+  };
+  groundSel.addEventListener('change', () => setGround(groundSel.value as GroundMode));
+  const cycleGround = () => setGround(groundSel.value === 'off' ? 'terrain' : groundSel.value === 'terrain' ? 'food' : 'off');
+  setGround(loadPrefs().ground ?? 'off');
   $('export').addEventListener('click', async () => {
     const step = app.sim.stepCount;
     const blob = await app.toBlob({ cropToPattern: crop.checked, scale: Number(exportScale.value) });
@@ -327,6 +352,7 @@ export function mountControls(
       case 'd': case 'D': setTool(ui.tool === 'draw' ? 'pan' : 'draw'); break;
       case 'v': case 'V': setTool('pan'); break;
       case 'g': case 'G': toggleNodes(); break;
+      case 't': case 'T': cycleGround(); break;
       case '[': togglePanel(); break;
       case 'Escape':
         if (ui.pick) {
@@ -507,7 +533,11 @@ export function mountCanvasInput(app: App, ui: UiState): void {
   canvas.addEventListener('pointermove', (e) => {
     const p = local(e);
     const cell = r.cellAt(p.x, p.y);
-    cellOut.textContent = cell ? `${cell.col}, ${cell.row}` : '–';
+    if (cell) {
+      const t = app.sim.terrainAt(cell.row, cell.col);
+      const f = app.sim.evoFoodAt(cell.row, cell.col);
+      cellOut.textContent = `${cell.col}, ${cell.row}` + (t == null ? '' : ` · ground ${Math.round(t * 100)}%`) + (f == null ? '' : ` · food ${f.toFixed(1)}`);
+    } else cellOut.textContent = '–';
     const h = ui.overlay.hover;
     if ((h?.row !== cell?.row || h?.col !== cell?.col) && (ui.tool === 'draw' || ui.overlay.showNodes || ui.pick)) {
       ui.overlay.hover = cell;

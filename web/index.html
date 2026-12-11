@@ -269,6 +269,12 @@
           <button id="fit" title="Fit to window (F)">Fit</button>
           <span class="sep"></span>
           <button id="nodes" class="toggle" title="Show grid nodes (G)" aria-pressed="true">Nodes</button>
+          <select id="ground" class="ground" title="Colour the nodes by Evolution terrain or food (T cycles)" aria-label="Show on nodes">
+            <option value="off">Ground: off</option>
+            <option value="terrain">Terrain</option>
+            <option value="food">Food</option>
+          </select>
+          <span id="ground-legend" class="ground-legend" hidden><span class="lo"></span><i></i><span class="hi"></span></span>
         </div>
 
         <div class="hud" aria-live="off">
