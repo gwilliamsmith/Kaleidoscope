@@ -3,7 +3,7 @@
  */
 import { DEFAULT_SETTINGS, Simulation, type SimSettings } from '@kaleidoscope/core';
 export { GENES, GENE_COUNT, G, genomeColor, hsl, normGene, denormGene, defaultGenome, HUE_WHEEL } from '@kaleidoscope/core';
-export type { FamilyRecord, GeneKey } from '@kaleidoscope/core';
+export type { FamilyRecord, GeneKey, SeekRange } from '@kaleidoscope/core';
 
 export { Simulation, DEFAULT_SETTINGS };
 export type { GrowthMode, LineInfo, LineView, SeedCount, SimSettings, SimSnapshot, StepDiff } from '@kaleidoscope/core';

@@ -24,27 +24,29 @@ export interface GeneSpec {
 
 export type GeneKey =
   | 'lifespan'
-  | 'delay'
+  | 'maturity'
   | 'branch'
-  | 'straight'
+  | 'turn'
   | 'seek'
   | 'mutability'
   | 'appetite'
   | 'aggression'
   | 'curve'
-  | 'thickness';
+  | 'thickness'
+  | 'symmetry';
 
 export const GENES: readonly GeneSpec[] = Object.freeze([
-  { key: 'lifespan', label: 'Lifespan', min: 2, max: 5000, log: true, description: 'Steps a line lives before decaying (before trade-offs).' },
-  { key: 'delay', label: 'Growth delay', min: 0, max: 20, log: false, description: 'Steps a tip waits before branching. Slow growers live longer.' },
-  { key: 'branch', label: 'Branching', min: 0, max: 1, log: false, description: 'Chance of each side child. Fewer children are tougher; bushy lines suffer when crowded.' },
-  { key: 'straight', label: 'Straight ahead', min: 0, max: 1, log: false, description: 'Chance of a third child that carries straight on.' },
-  { key: 'seek', label: 'Seek', min: -1, max: 1, log: false, description: 'Below 0: grows toward empty space (explorer). Above 0: grows toward other families (raider).' },
+  { key: 'lifespan', label: 'Lifespan', min: 2, max: 5000, log: true, description: 'Health a line starts with (before trade-offs). Past maturity it drains faster (ageing).' },
+  { key: 'maturity', label: 'Maturity', min: 1, max: 200, log: true, description: 'Age (steps) at which a tip is most likely to branch. Ageing speeds up after it.' },
+  { key: 'branch', label: 'Branching', min: 0, max: 4, log: false, description: 'Children per branching (fractions round at random). Each extra child costs the parent less than the last.' },
+  { key: 'turn', label: 'Turn angle', min: 0, max: 135, log: false, description: 'Preferred turn in degrees: 0 straight on, 45 the classic pattern, 90 and 135 curl back.' },
+  { key: 'seek', label: 'Seek', min: -1, max: 1, log: false, description: 'Below 0: grows away from other families (explorer). Above 0: toward them (raider).' },
   { key: 'mutability', label: 'Mutability', min: 0.0005, max: 1, log: true, description: 'Chance a child mutates. It mutates too. Children of very mutable lines start weaker.' },
   { key: 'appetite', label: 'Appetite', min: 0, max: 1, log: false, description: 'Suits rich ground (terrain). With Consume, also eats node food for health. Costs lifespan.' },
   { key: 'aggression', label: 'Aggression', min: 0, max: 1, log: false, description: 'Chance to win a fight when growing into another family. Costs lifespan.' },
   { key: 'curve', label: 'Curvature', min: 0, max: 1, log: false, description: 'Evasion: attacks on it miss more, but its own attacks are weaker. Drawn bent when Curves is on.' },
   { key: 'thickness', label: 'Thickness', min: 0.5, max: 3, log: false, description: 'Armour: defends better in fights, but lives shorter. Drawn as line width.' },
+  { key: 'symmetry', label: 'Symmetry', min: 0, max: 1, log: false, description: 'Chance children come as a mirrored pair (the kaleidoscope look) instead of each following seek on its own.' },
 ] satisfies GeneSpec[]);
 
 export const GENE_COUNT = GENES.length;
@@ -76,10 +78,11 @@ export function clampGene(i: number, v: number): number {
 export function defaultGenome(rows: number, cols: number, mutability: number): Float32Array {
   const out = new Float32Array(GENE_COUNT);
   out[G.lifespan] = clampGene(G.lifespan, rows + cols);
-  out[G.delay] = 0;
-  out[G.branch] = 1;
-  out[G.straight] = 0;
+  out[G.maturity] = 2;
+  out[G.branch] = 2;
+  out[G.turn] = 45;
   out[G.seek] = 0;
+  out[G.symmetry] = 1;
   out[G.mutability] = clampGene(G.mutability, mutability);
   out[G.appetite] = 0;
   out[G.aggression] = 0;
@@ -95,24 +98,24 @@ function gaussian(rng: JavaRandom): number {
   return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
 }
 
-/** Correlation between lifespan and growth delay changes when they are linked. */
+/** Correlation between lifespan and maturity changes when they are linked. */
 export const PACE_LINK = 0.8;
 
 /**
- * Mutate `genes[off..off+GENE_COUNT)` in place. With `linkedPace`, lifespan and growth
- * delay change together: one coin flip for the pair, and the delay's step follows the
- * lifespan's with correlation PACE_LINK (live longer, grow slower).
+ * Mutate `genes[off..off+GENE_COUNT)` in place. With `linkedPace`, lifespan and maturity
+ * change together: one coin flip for the pair, and maturity's step follows the
+ * lifespan's with correlation PACE_LINK (live longer, mature later).
  */
 export function mutateGenome(genes: Float32Array, off: number, rng: JavaRandom, size: number, linkedPace = false): void {
   const step = MUTATION_SIGMA * size;
   for (let i = 0; i < GENE_COUNT; i++) {
-    if (linkedPace && i === G.delay) continue;
+    if (linkedPace && i === G.maturity) continue;
     if (rng.nextDouble() >= GENE_CHANGE_CHANCE) continue;
     const z = gaussian(rng);
     genes[off + i] = denormGene(i, normGene(i, genes[off + i]) + z * step);
     if (linkedPace && i === G.lifespan) {
       const zd = PACE_LINK * z + Math.sqrt(1 - PACE_LINK * PACE_LINK) * gaussian(rng);
-      genes[off + G.delay] = denormGene(G.delay, normGene(G.delay, genes[off + G.delay]) + zd * step);
+      genes[off + G.maturity] = denormGene(G.maturity, normGene(G.maturity, genes[off + G.maturity]) + zd * step);
     }
   }
 }
@@ -132,10 +135,10 @@ export function genomeDistance(a: ArrayLike<number>, aOff: number, b: ArrayLike<
  * turn, 0 = red). A gene above the middle of its range pulls the hue toward its
  * direction, below the middle toward the opposite side; the hue is the direction
  * of the sum. Similar genomes get similar hues and a lineage's colour drifts as
- * its genes do. Genes opposite each other on the wheel (e.g. delay and appetite)
+ * its genes do. Genes opposite each other on the wheel (e.g. maturity and appetite)
  * pull against each other.
  */
-const HUE_GENES = [G.delay, G.branch, G.straight, G.seek, G.appetite, G.aggression, G.curve, G.thickness];
+const HUE_GENES = [G.maturity, G.branch, G.turn, G.seek, G.appetite, G.aggression, G.curve, G.thickness];
 
 /** Where each behaviour gene points on the colour wheel (hue 0..1), for legends. */
 export const HUE_WHEEL: readonly { gene: number; hue: number }[] = HUE_GENES.map((gene, k) => ({ gene, hue: k / HUE_GENES.length }));
@@ -229,14 +232,14 @@ export function makeTerrain(rows: number, cols: number, seed: number): Float32Ar
 
 /**
  * The genome that fits ground of richness r best, as normalised gene values.
- * Rich ground: hungry, fast, bushy, armoured, shorter-lived. Barren ground:
- * frugal, slow, sparse, thin, long-lived.
+ * Rich ground: hungry, early-maturing, bushy, armoured, shorter-lived. Barren
+ * ground: frugal, late-maturing, sparse, thin, long-lived.
  */
 export function terrainPreference(r: number): [gene: number, preferred: number][] {
   return [
     [G.appetite, r],
-    [G.delay, 0.3 * (1 - r)],
-    [G.branch, 0.4 + 0.6 * r],
+    [G.maturity, 0.1 + 0.35 * (1 - r)],
+    [G.branch, 0.2 + 0.4 * r],
     [G.thickness, 0.05 + 0.35 * r],
     [G.lifespan, 0.75 - 0.25 * r],
   ];

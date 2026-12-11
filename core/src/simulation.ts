@@ -38,6 +38,22 @@ import {
 } from './genome.js';
 
 const GC = GENE_COUNT;
+/**
+ * Evolution fertility: a bell curve over age, centred on maturity, width maturity/2.
+ * PEAK_FERTILITY is the peak chance per step for a line maturing at age 2 (capped at 1,
+ * so such a tip almost always branches). Later maturers get a wider, flatter curve whose
+ * total grows as width^FERTILITY_SCALING: waiting longer buys a surer, but slower, litter.
+ * (1 made slow lines win outright, 0 made the fastest lines win; measured Dec 11.)
+ */
+const PEAK_FERTILITY = 1.5;
+const FERTILITY_SCALING = 0.7;
+/** Evolution: fertility of lines well past maturity, as a share of their peak. */
+const LATE_FERTILITY = 0.1;
+/** Evolution: seek multiplies a candidate's weight by exp(SEEK_GAIN x seek x enemy share). */
+const SEEK_GAIN = 3;
+/** Evolution: fixed weight bonus for empty candidate nodes, and penalty for own-family ones. */
+const EMPTY_PREFERENCE = 1.5;
+const OWN_FAMILY_PENALTY = 0.2;
 
 const MAX_DEGREE = 8;
 export const MUTATION_DIVISOR = 20000;
@@ -61,6 +77,8 @@ interface Gti {
   /** Genome to copy (GENE_COUNT values at goff), or null for the default genome. */
   gsrc: Float32Array | null;
   goff: number;
+  /** Evolution: steps until this line matures and starts ageing. Missing: never ages. */
+  matureAge?: number;
 }
 
 function toGti(info: LineInfo): Gti {
@@ -97,7 +115,11 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   out.reproductionCost = num(out.reproductionCost, 0, 2, DEFAULT_SETTINGS.reproductionCost);
   out.bodyGenes = out.bodyGenes === undefined ? DEFAULT_SETTINGS.bodyGenes : Boolean(out.bodyGenes);
   out.terrainStrength = num(out.terrainStrength, 0, 10, DEFAULT_SETTINGS.terrainStrength);
-  for (const k of ['seek', 'crowdingCosts'] as const) out[k] = out[k] === undefined ? DEFAULT_SETTINGS[k] : Boolean(out[k]);
+  for (const k of ['crowdingCosts', 'freeGrowth'] as const) out[k] = out[k] === undefined ? DEFAULT_SETTINGS[k] : Boolean(out[k]);
+  if (!['off', 'node', 'near', 'wide'].includes(out.seekRange)) out.seekRange = DEFAULT_SETTINGS.seekRange;
+  out.ageing = num(out.ageing, 1, 4, DEFAULT_SETTINGS.ageing);
+  out.litterExponent = num(out.litterExponent, 0.2, 1, DEFAULT_SETTINGS.litterExponent);
+  delete (out as { seek?: unknown }).seek;
   return out;
 }
 
@@ -148,6 +170,10 @@ export class Simulation {
   private readonly lineId: Int32Array;
   /** Genome per half: GENE_COUNT floats at s * GENE_COUNT. */
   private readonly genes: Float32Array;
+  /** Step count when each half was made (Evolution ages lines by it). */
+  private readonly born: Float64Array;
+  /** Decay tick at which each half matures and starts ageing (Infinity: never, as in Java). */
+  private readonly matureTick: Float64Array;
 
   /** Evolution family tree, by family id. */
   private families = new Map<number, FamilyRecord>();
@@ -207,6 +233,8 @@ export class Simulation {
     this.curveSev = new Float64Array(h);
     this.lineId = new Int32Array(h);
     this.genes = new Float32Array(h * GC);
+    this.born = new Float64Array(h);
+    this.matureTick = new Float64Array(h).fill(Infinity);
   }
 
   /**
@@ -241,12 +269,22 @@ export class Simulation {
   }
 
   setMode(mode: GrowthMode): void {
+    const was = this._settings.mode;
     this._settings = { ...this._settings, mode };
+    this.enteredMode(was);
   }
 
   /** Changes settings mid-run. Note `consume` only affects node food at create() time, as in Java. */
   setSettings(partial: Partial<SimSettings>): void {
+    const was = this._settings.mode;
     this._settings = normalizeSettings(partial, this._settings);
+    this.enteredMode(was);
+  }
+
+  /** Switching into Evolution mid-run: existing lines count as newborn, so their tips can still reproduce. */
+  private enteredMode(was: GrowthMode): void {
+    if (was === 'evolution' || this._settings.mode !== 'evolution') return;
+    this.born.fill(this._stepCount);
   }
 
   /**
@@ -433,18 +471,23 @@ export class Simulation {
   // ---------------------------------------------------------------- evolution (not in Java)
 
   /**
-   * Evolution mode: like Regular, but every child gets its own copy of the parent's
-   * genome (mutated with chance `mutability`), the genome decides which children are
-   * tried, how long they live and whether they fight, and a child that has drifted far
-   * enough from its family's founder starts a new family.
+   * Evolution mode: every child gets its own copy of the parent's genome (mutated with
+   * chance `mutability`). The genome decides when a tip branches (maturity), how many
+   * children it has (branching), where they go (turn angle, seek, symmetry), how long they
+   * live and whether they fight. A child that has drifted far enough from its family's
+   * founder starts a new family.
    */
   private evolutionStep(node: number): void {
     const p = node * MAX_DEGREE;
-    this.reproClock[p]--;
-    if (this.reproClock[p] <= 0 && !this.isEdgeHalf(node, p)) {
-      this.evolveRules(node, p);
-      this.reproClock[p] = this.startReproClock[p];
-    }
+    if (this.isEdgeHalf(node, p)) return;
+    // Fertility: a bell curve over the line's age, peaking at maturity, with a low floor
+    // for old lines (so a tip left open when its neighbour dies can still regrow).
+    const m = this.genes[p * GC + G.maturity];
+    const age = this._stepCount - this.born[p];
+    const width = Math.max(1, m / 2);
+    const z = (age - m) / width;
+    const shape = z > 0 ? Math.max(LATE_FERTILITY, Math.exp(-z * z)) : Math.exp(-z * z);
+    if (this.rng.nextDouble() < PEAK_FERTILITY * Math.pow(width, FERTILITY_SCALING - 1) * shape) this.evolveRules(node, p);
   }
 
   private evolveRules(node: number, p: number): void {
@@ -453,33 +496,70 @@ export class Simulation {
     const j = node - i * cols;
     const parentTo = this.to[p];
     const ti = Math.trunc(parentTo / cols);
-    const x = j - (parentTo - ti * cols);
-    const y = i - ti;
+    const x = j - (parentTo - ti * cols); // heading, column part
+    const y = i - ti; // heading, row part
     if (x === 0 && y === 0) return;
-    // Two side children (as in normalRules) and one that carries straight on.
-    let sides: [number, number][];
-    if (x !== 0 && y !== 0) sides = [[i, j + x], [i + y, j]];
-    else if (x === 0) sides = [[i + y, j + 1], [i + y, j - 1]];
-    else sides = [[i + 1, j + x], [i - 1, j + x]];
-    const straight: [number, number] = [i + y, j + x];
-
     const genes = this.genes;
     const pg = p * GC;
-    const branch = genes[pg + G.branch];
-    const seek = this._settings.seek ? genes[pg + G.seek] : 0;
     const family = this.family[p];
-    const chance = (r: number, c: number, base: number) => {
-      if (seek === 0 || r < 0 || r >= this.rows || c < 0 || c >= cols) return base;
-      // Seek: more likely toward other families (seek > 0) or toward empty nodes (seek < 0).
-      const t = r * cols + c;
-      const s = this.deg[t] === 0 ? -1 : this.holdsOtherFamily(t, family) ? 1 : 0;
-      return Math.max(0, Math.min(1, base * (1 + seek * s)));
+    const turnPref = genes[pg + G.turn];
+    const seek = this._settings.seekRange === 'off' ? 0 : genes[pg + G.seek];
+    const free = this._settings.freeGrowth;
+    const hLen = Math.hypot(x, y);
+
+    // Candidates: free neighbours other than the way we came, each with a weight.
+    const cand: { t: number; dr: number; dc: number; w: number; turn: number }[] = [];
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (!dr && !dc) continue;
+        const r = i + dr;
+        const c = j + dc;
+        if (r < 0 || r >= this.rows || c < 0 || c >= cols) continue;
+        const t = r * cols + c;
+        if (t === parentTo || this.findHalf(node, t) >= 0) continue;
+        const cos = (dr * y + dc * x) / (hLen * Math.hypot(dr, dc));
+        const turn = Math.round(Math.acos(Math.max(-1, Math.min(1, cos))) * (180 / Math.PI) / 45) * 45;
+        if (!free && turn > 45) continue; // classic geometry: 45-degree sides and straight ahead
+        const dt = (turn - turnPref) / 45;
+        let w = Math.exp(-dt * dt);
+        if (seek !== 0) w *= Math.exp(SEEK_GAIN * seek * this.enemyShare(t, family));
+        if (this.deg[t] === 0) w *= EMPTY_PREFERENCE;
+        else if (this.holdsFamily(t, family)) w *= OWN_FAMILY_PENALTY;
+        cand.push({ t, dr, dc, w, turn });
+      }
+    }
+    if (!cand.length) return;
+
+    // How many children: the branching gene, a fraction rounded at random.
+    const b = genes[pg + G.branch];
+    const n = Math.floor(b) + (this.rng.nextDouble() < b - Math.floor(b) ? 1 : 0);
+    if (n <= 0) return;
+
+    // Pick n distinct candidates by weight; with chance `symmetry` a pick brings its mirror.
+    const symmetry = genes[pg + G.symmetry];
+    const chosen: number[] = [];
+    const take = (k: number) => {
+      chosen.push(cand[k].t);
+      cand.splice(k, 1);
     };
-    const tries: [number, number, number][] = [
-      [sides[0][0], sides[0][1], chance(sides[0][0], sides[0][1], branch)],
-      [sides[1][0], sides[1][1], chance(sides[1][0], sides[1][1], branch)],
-      [straight[0], straight[1], chance(straight[0], straight[1], genes[pg + G.straight])],
-    ];
+    while (chosen.length < n && cand.length) {
+      let total = 0;
+      for (const c of cand) total += c.w;
+      if (total <= 0) break;
+      let roll = this.rng.nextDouble() * total;
+      let k = 0;
+      while (k < cand.length - 1 && roll >= cand[k].w) roll -= cand[k++].w;
+      const pick = cand[k];
+      take(k);
+      if (chosen.length < n && pick.turn !== 0 && this.rng.nextDouble() < symmetry) {
+        // Mirror of the pick's direction across the heading.
+        const dot = (pick.dr * y + pick.dc * x) / (x * x + y * y);
+        const mr = Math.round(2 * dot * y - pick.dr);
+        const mc = Math.round(2 * dot * x - pick.dc);
+        const mk = cand.findIndex((c) => c.dr === mr && c.dc === mc);
+        if (mk >= 0) take(mk);
+      }
+    }
 
     // Appetite: eat from this node when branching (only when Consume is on).
     let bite = 0;
@@ -488,18 +568,15 @@ export class Simulation {
       bite = Math.min(this.food[node], Math.round(appetite * 10));
       this.food[node] -= bite;
     }
-
-    const parentFamily = this.family[p];
-    for (const [r, c, prob] of tries) {
-      if (this.rng.nextDouble() >= prob) continue;
-      if (r < 0 || r >= this.rows || c < 0 || c >= cols) continue;
-      const t = r * cols + c;
-      if (t === node || this.findHalf(node, t) >= 0) continue;
-      this.makeChild(node, p, t, parentFamily, bite, appetite);
+    const a = this._settings.litterExponent;
+    for (let k = 0; k < chosen.length; k++) {
+      // The k-th child's share of the litter price n^a: each extra child costs less.
+      const marginal = Math.pow(k + 1, a) - Math.pow(k, a);
+      this.makeChild(node, p, chosen[k], family, bite, appetite, marginal);
     }
   }
 
-  private makeChild(node: number, p: number, t: number, parentFamily: number, bite: number, appetite: number): void {
+  private makeChild(node: number, p: number, t: number, parentFamily: number, bite: number, appetite: number, priceShare: number): void {
     const child = this.childGenes;
     const pg = p * GC;
     for (let i = 0; i < GC; i++) child[i] = this.genes[pg + i];
@@ -514,13 +591,13 @@ export class Simulation {
       }
     }
 
-    const { health, delay } = this.tradeOffs(child, appetite, bite, t);
+    const health = this.tradeOffs(child, appetite, bite, t);
 
     // Reproduction cost: the parent line pays part of the child's health up front, and
     // can't have a child it can't afford. Paid even if the child then loses a fight.
     const rc = this._settings.reproductionCost;
     if (rc > 0) {
-      const price = Math.max(1, Math.round(rc * health));
+      const price = Math.max(1, Math.round(rc * health * priceShare));
       if (this.healthOf(node, p) - price < 1) return;
       this.injure(node, p, price);
     }
@@ -566,19 +643,49 @@ export class Simulation {
       }
     }
 
+    const maturity = child[G.maturity];
     const gti: Gti = {
       startHealth: Math.max(1, health + stolen),
       color: genomeColor(child),
       mutationPercentage: Math.round(child[G.mutability] * MUTATION_DIVISOR),
-      reproductionClock: delay,
+      reproductionClock: Math.round(maturity),
       edge: false,
       family,
       depthColorIndex: 0,
       gsrc: child,
       goff: 0,
+      matureAge: this._settings.ageing > 1 ? maturity : undefined,
     };
     const curve = child[G.curve];
     this.biconnect(node, t, gti, curve > 0.05 ? 1 : 0, curve * 1.1);
+  }
+
+  /** Share (0..1) of the nodes around `t` (per seekRange) held by a family other than `family`. */
+  private enemyShare(t: number, family: number): number {
+    const range = this._settings.seekRange;
+    if (range === 'node') return this.holdsOtherFamily(t, family) ? 1 : 0;
+    const rad = range === 'near' ? 1 : 2;
+    const i = Math.trunc(t / this.cols);
+    const j = t - i * this.cols;
+    let enemy = 0;
+    let n = 0;
+    for (let r = Math.max(0, i - rad); r <= Math.min(this.rows - 1, i + rad); r++) {
+      for (let c = Math.max(0, j - rad); c <= Math.min(this.cols - 1, j + rad); c++) {
+        n++;
+        if (this.holdsOtherFamily(r * this.cols + c, family)) enemy++;
+      }
+    }
+    return n ? enemy / n : 0;
+  }
+
+  /** True if a non-edge line of `family` touches `node`. */
+  private holdsFamily(node: number, family: number): boolean {
+    const base = node * MAX_DEGREE;
+    for (let k = 0; k < this.deg[node]; k++) {
+      const s = base + k;
+      if (this.family[s] === family && !this.isEdgeHalf(node, s)) return true;
+    }
+    return false;
   }
 
   /** True if a non-edge line of a family other than `family` touches `node`. */
@@ -636,36 +743,27 @@ export class Simulation {
   }
 
   /**
-   * How genes turn into a child's start health and growth delay. Every advantage has a
-   * cost, so no gene simply runs to its maximum:
-   * - more expected children (branching, straight ahead) share the same health budget;
-   * - living longer than the seed lifespan slows growth (a tip matures before branching);
-   * - waiting longer before branching buys health;
+   * How genes turn into a child's start health. Every advantage has a cost, so no gene
+   * simply runs to its maximum:
+   * - the parent pays for each child (reproduction cost, cheaper per child in big litters);
+   * - past maturity a line ages (loses `ageing` health per step instead of 1);
    * - aggression and appetite cost health; food eaten adds health;
    * - with body genes, thick (armoured) lines live shorter (health / sqrt(thickness));
    * - with terrain, a genome that misfits its ground (see terrainPreference) starts weaker;
    * - with crowding costs, bushy lines lose health where neighbours are taken, and very
    *   mutable lines have weaker children.
    */
-  private tradeOffs(child: Float32Array, appetite: number, bite: number, at: number): { health: number; delay: number } {
-    const base = this.defaultGenome()[G.lifespan];
-    const lifespan = child[G.lifespan];
-    const children = 2 * child[G.branch] + child[G.straight];
-    const share = 2 / Math.max(0.5, children);
-    const mature = lifespan > base ? (2 * (lifespan - base)) / base : 0;
-    const delay = Math.round(child[G.delay] + mature);
+  private tradeOffs(child: Float32Array, appetite: number, bite: number, at: number): number {
     const armour = this._settings.bodyGenes ? 1 / Math.sqrt(child[G.thickness]) : 1;
     let niche = 1;
     const ts = this._settings.terrainStrength;
     if (ts > 0) niche *= terrainFit(child, 0, this.terrain()[at], ts);
     if (this._settings.crowdingCosts) {
-      niche *= 1 - 0.6 * child[G.branch] * this.crowding(at);
+      niche *= 1 - 0.6 * (child[G.branch] / 4) * this.crowding(at);
       niche *= 1 - 0.4 * child[G.mutability];
     }
-    const health =
-      lifespan * share * armour * niche * (1 + 0.1 * child[G.delay]) * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) +
-      bite * 3;
-    return { health: Math.max(1, Math.round(health)), delay };
+    const health = child[G.lifespan] * armour * niche * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) + bite * 3;
+    return Math.max(1, Math.round(health));
   }
 
   /** The founder genome of a family, recording one (from `genes` at `off`) the first time a family is seen. */
@@ -739,7 +837,14 @@ export class Simulation {
 
   /** Current health of half `s` (at `node`). */
   private healthOf(node: number, s: number): number {
-    return this.isEdgeHalf(node, s) ? this.health[s] : this.health[s] - this.decayTick;
+    if (this.isEdgeHalf(node, s)) return this.health[s];
+    const d = this.health[s];
+    const tick = this.decayTick;
+    const tm = this.matureTick[s];
+    if (tm === Infinity || d <= tm) return d - tick;
+    // Evolution ageing: past maturity health drains `ageing` per step.
+    const k = this._settings.ageing;
+    return tick >= tm ? k * (d - tick) : tm - tick + k * (d - tm);
   }
 
   /** Store half `s`'s health and, for the primary half of a decaying line, schedule its death. */
@@ -749,10 +854,17 @@ export class Simulation {
       return;
     }
     const tick = this.decayTick;
-    this.health[s] = health + tick;
+    // Stored as the tick the line dies on. Lines that age (Evolution) drain faster past maturity.
+    const tm = this.matureTick[s];
+    let d = health + tick;
+    if (tm !== Infinity && d > tm) {
+      const k = this._settings.ageing;
+      d = tick >= tm ? tick + health / k : tm + (health - (tm - tick)) / k;
+    }
+    this.health[s] = d;
     if (this.flags[s] & FLAG_PRIMARY) {
       // Health 0 or less dies on the next pass, like Java's decrement-then-check.
-      const at = Math.max(health + tick, tick + 1);
+      const at = Math.max(Math.ceil(d), tick + 1);
       let list = this.deaths.get(at);
       if (!list) this.deaths.set(at, (list = []));
       list.push(node, this.to[s], this.lineId[s]);
@@ -934,6 +1046,8 @@ export class Simulation {
     const genes = this.genes;
     const dst = s * GC;
     for (let i = 0; i < GC; i++) genes[dst + i] = src[off + i];
+    this.born[s] = this._stepCount;
+    this.matureTick[s] = gti.matureAge === undefined ? Infinity : this.decayTick + gti.matureAge;
     this.setHealth(from, s, gti.startHealth);
     this.setDeg(from, d + 1);
     return true;
@@ -959,7 +1073,7 @@ export class Simulation {
     const end = base + d;
     if (from < end) {
       // At most 7 entries move, so plain loops beat 13 copyWithin calls.
-      const { to, health, startHealth, reproClock, startReproClock, mutatePct, family, depthIdx, color, flags, curveDir, curveSev, lineId } = this;
+      const { to, health, startHealth, reproClock, startReproClock, mutatePct, family, depthIdx, color, flags, curveDir, curveSev, lineId, born, matureTick } = this;
       for (let i = from; i < end; i++) {
         const j = i - 1;
         to[j] = to[i];
@@ -975,6 +1089,8 @@ export class Simulation {
         curveDir[j] = curveDir[i];
         curveSev[j] = curveSev[i];
         lineId[j] = lineId[i];
+        born[j] = born[i];
+        matureTick[j] = matureTick[i];
       }
       this.genes.copyWithin((from - 1) * GC, from * GC, end * GC);
     }
@@ -1338,7 +1454,23 @@ export class Simulation {
       genes: this.snapshotGenes(),
       families: [...this.families.values()].map((f) => ({ ...f, founder: [...f.founder] })),
       ...(this.terrainSeed !== null ? { terrainSeed: this.terrainSeed } : {}),
+      ...(this._settings.mode === 'evolution' ? this.snapshotAges() : {}),
     };
+  }
+
+  private snapshotAges(): { ages: number[]; matureIn: (number | null)[] } {
+    const ages: number[] = [];
+    const matureIn: (number | null)[] = [];
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      for (let k = 0; k < this.deg[node]; k++) {
+        const s = node * MAX_DEGREE + k;
+        ages.push(this._stepCount - this.born[s]);
+        const tm = this.matureTick[s];
+        matureIn.push(tm === Infinity ? null : tm - this.decayTick);
+      }
+    }
+    return { ages, matureIn };
   }
 
   private snapshotGenes(): number[] {
@@ -1370,6 +1502,8 @@ export class Simulation {
     const genes = Array.isArray(snap.genes) && snap.genes.length === snap.halves.length * GC ? snap.genes : null;
     for (const f of snap.families ?? []) sim.families.set(f.id, { ...f, founder: [...f.founder] });
     if (typeof snap.terrainSeed === 'number') sim.terrainSeed = snap.terrainSeed;
+    const ages = Array.isArray(snap.ages) && snap.ages.length === snap.halves.length ? snap.ages : null;
+    const matureIn = Array.isArray(snap.matureIn) && snap.matureIn.length === snap.halves.length ? snap.matureIn : null;
     for (let hi = 0; hi < snap.halves.length; hi++) {
       const h = snap.halves[hi];
       const node = h[0];
@@ -1389,6 +1523,9 @@ export class Simulation {
       sim.curveSev[s] = h[12];
       sim.lineId[s] = h[13];
       for (let i = 0; i < GC; i++) sim.genes[s * GC + i] = genes ? genes[hi * GC + i] : def[i];
+      sim.born[s] = ages ? sim._stepCount - ages[hi] : sim._stepCount;
+      const m = matureIn ? matureIn[hi] : null;
+      sim.matureTick[s] = typeof m === 'number' ? sim.decayTick + m : Infinity;
       sim.setHealth(node, s, h[2]);
       sim.setDeg(node, d + 1);
     }

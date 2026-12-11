@@ -171,10 +171,27 @@
               <span class="label-row" title="How much it costs a line to grow on ground that doesn't suit its genes. Rich ground suits hungry, fast, bushy, armoured lines; barren ground suits frugal, slow, sparse, thin, long-lived ones. Off: no terrain.">Terrain strength <output id="evo-terrain-out"></output></span>
               <input id="evo-terrain" type="range" min="0" max="10" step="1" />
             </label>
-            <label class="switch"><input id="evo-seek" type="checkbox" /><span>Seek</span><small>Lines steer toward empty space (explorers) or toward other families (raiders)</small></label>
+            <label class="field">
+              <span class="label-row" title="How far a growing tip looks when its seek gene steers it toward other families (raiders) or away from them (explorers). All lines also prefer empty nodes and avoid their own family.">Seek range</span>
+              <select id="evo-seek">
+                <option value="off">Off</option>
+                <option value="node">Next node only</option>
+                <option value="near">3×3 around it</option>
+                <option value="wide">5×5 around it</option>
+              </select>
+            </label>
+            <label class="switch"><input id="evo-free" type="checkbox" /><span>Free growth</span><small>Children may turn any way their turn-angle gene likes; off keeps the classic 45° sides and straight ahead</small></label>
+            <label class="field">
+              <span class="label-row" title="Health a line loses per step once it is past its maturity (1 = no ageing). Higher: short lives after breeding, more turnover.">Ageing <output id="evo-ageing-out"></output></span>
+              <input id="evo-ageing" type="range" min="2" max="8" step="1" />
+            </label>
+            <label class="field">
+              <span class="label-row" title="How a litter's cost grows with its size: n children cost n^a single children. 1: linear, each child costs the same. Lower: big litters get cheaper.">Litter cost curve <output id="evo-litter-out"></output></span>
+              <input id="evo-litter" type="range" min="4" max="20" step="1" />
+            </label>
             <label class="switch"><input id="evo-crowd" type="checkbox" /><span>Crowding costs</span><small>Bushy lines suffer where neighbours are taken; very mutable lines have weaker children</small></label>
             <label class="switch"><input id="evo-age" type="checkbox" /><span>Age weakens defence</span><small>Old lines lose fights more; winners take half the loser's health</small></label>
-            <label class="switch"><input id="evo-pace" type="checkbox" /><span>Pace of life</span><small>Lifespan and growth delay mutate together: live longer, grow slower</small></label>
+            <label class="switch"><input id="evo-pace" type="checkbox" /><span>Pace of life</span><small>Lifespan and maturity mutate together: live longer, breed later</small></label>
             <p class="hint subtle">Seeds start with the Mutation rate (Rules) as their mutability, then it evolves. Hover a gene below to see what it does.</p>
             <div id="evo-pop"></div>
           </div>

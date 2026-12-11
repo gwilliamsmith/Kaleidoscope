@@ -5,7 +5,7 @@
  */
 import type { App } from '../app';
 import { savePrefs, loadPrefs } from '../prefs';
-import { GENES, HUE_WHEEL, genomeColor, hsl } from '../sim';
+import { GENES, HUE_WHEEL, genomeColor, hsl, type SeekRange } from '../sim';
 import { setLineLens, displayColor } from '../render/palette';
 import { LENSES, familyColor, fitRange, fitRgb, rgb, setTerrainSource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
 import { hexColor } from '../stats';
@@ -94,14 +94,31 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
   });
   const terrain = $<HTMLInputElement>('evo-terrain');
   const terrainOut = $<HTMLOutputElement>('evo-terrain-out');
-  const seek = $<HTMLInputElement>('evo-seek');
+  const seek = $<HTMLSelectElement>('evo-seek');
+  const free = $<HTMLInputElement>('evo-free');
+  const ageing = $<HTMLInputElement>('evo-ageing');
+  const ageingOut = $<HTMLOutputElement>('evo-ageing-out');
+  const litter = $<HTMLInputElement>('evo-litter');
+  const litterOut = $<HTMLOutputElement>('evo-litter-out');
   const crowd = $<HTMLInputElement>('evo-crowd');
   terrain.addEventListener('input', () => {
     app.setSettings({ terrainStrength: Number(terrain.value) });
     saveSettings();
   });
   seek.addEventListener('change', () => {
-    app.setSettings({ seek: seek.checked });
+    app.setSettings({ seekRange: seek.value as SeekRange });
+    saveSettings();
+  });
+  free.addEventListener('change', () => {
+    app.setSettings({ freeGrowth: free.checked });
+    saveSettings();
+  });
+  ageing.addEventListener('input', () => {
+    app.setSettings({ ageing: Number(ageing.value) / 2 });
+    saveSettings();
+  });
+  litter.addEventListener('input', () => {
+    app.setSettings({ litterExponent: Number(litter.value) / 20 });
     saveSettings();
   });
   crowd.addEventListener('change', () => {
@@ -170,7 +187,12 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     reproOut.textContent = s.reproductionCost > 0 ? s.reproductionCost.toFixed(2) : 'Free';
     terrain.value = String(Math.round(s.terrainStrength));
     terrainOut.textContent = s.terrainStrength > 0 ? String(Math.round(s.terrainStrength)) : 'Off';
-    seek.checked = s.seek;
+    seek.value = s.seekRange;
+    free.checked = s.freeGrowth;
+    ageing.value = String(Math.round(s.ageing * 2));
+    ageingOut.textContent = s.ageing > 1 ? `${s.ageing}×` : 'Off';
+    litter.value = String(Math.round(s.litterExponent * 20));
+    litterOut.textContent = s.litterExponent >= 1 ? 'Linear' : `n^${s.litterExponent.toFixed(2)}`;
     crowd.checked = s.crowdingCosts;
     cost.value = String(Math.round(s.fightCost * 10));
     costOut.textContent = s.fightCost > 0 ? `${s.fightCost.toFixed(1)}×` : 'Free';

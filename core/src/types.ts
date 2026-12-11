@@ -1,5 +1,7 @@
 import type { FamilyRecord } from './genome.js';
 
+export type SeekRange = 'off' | 'node' | 'near' | 'wide';
+
 export type GrowthMode = 'regular' | 'mutation' | 'depth' | 'growth' | 'evolution';
 
 /** Java GrowthMode ordinal order, used by Graph.setMode(int). 'evolution' is new (not in Java). */
@@ -67,8 +69,24 @@ export interface SimSettings {
    * their ground start with health x exp(-strength x mean squared misfit). 0 = no terrain. Default 6.
    */
   terrainStrength: number;
-  /** Evolution mode: the seek gene steers growth toward empty space or toward other families. Default true. */
-  seek: boolean;
+  /**
+   * Evolution mode: how far the seek gene looks for other families around each candidate
+   * node: 'off' (seek ignored), 'node' (the candidate itself), 'near' (3x3 around it),
+   * 'wide' (5x5). Default 'wide'.
+   */
+  seekRange: SeekRange;
+  /**
+   * Evolution mode: tips may grow toward any free neighbour, weighted by the turn angle
+   * gene. Off: only the classic two 45-degree sides and straight ahead. Default true.
+   */
+  freeGrowth: boolean;
+  /** Evolution mode: health lost per step past maturity (1 = no ageing). Default 2. */
+  ageing: number;
+  /**
+   * Evolution mode: a litter of n children costs n^litterExponent times one child's price,
+   * so each extra child is cheaper than the last (1 = linear). Default 0.6.
+   */
+  litterExponent: number;
   /** Evolution mode: bushy lines lose health in crowded spots and very mutable lines have weaker children. Default true. */
   crowdingCosts: boolean;
 }
@@ -92,7 +110,10 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   reproductionCost: 0.4,
   bodyGenes: true,
   terrainStrength: 6,
-  seek: true,
+  seekRange: 'wide',
+  freeGrowth: true,
+  ageing: 2,
+  litterExponent: 0.6,
   crowdingCosts: true,
 });
 
@@ -179,6 +200,10 @@ export interface SimSnapshot {
   genes?: number[];
   /** Evolution family tree. Missing in older saves. */
   families?: FamilyRecord[];
+  /** Evolution: each half's age in steps, same order as `halves`. Missing in older saves. */
+  ages?: number[];
+  /** Evolution: decay ticks until each half matures (null = never ages), same order as `halves`. */
+  matureIn?: (number | null)[];
   /** Seed of the Evolution terrain map, once one was made. */
   terrainSeed?: number;
 }

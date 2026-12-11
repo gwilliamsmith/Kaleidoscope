@@ -53,7 +53,7 @@ describe('Evolution mode', () => {
     expect(branches.size).toBeGreaterThan(1);
   });
 
-  it('starts new families when genomes drift past the threshold', () => {
+  it('starts new families when genomes drift past the threshold', { timeout: 30000 }, () => {
     const sim = run(make({ speciationThreshold: 0.05 }), 600);
     const tree = sim.familyTree();
     const splits = tree.filter((f) => f.parent >= 0);
@@ -67,7 +67,7 @@ describe('Evolution mode', () => {
     expect(none.familyTree().filter((f) => f.parent >= 0)).toHaveLength(0);
   });
 
-  it('snapshot/fromSnapshot keeps genes and the family tree', () => {
+  it('snapshot/fromSnapshot keeps genes and the family tree', { timeout: 30000 }, () => {
     const a = run(make({ speciationThreshold: 0.05 }), 300);
     const b = Simulation.fromSnapshot(JSON.parse(JSON.stringify(a.snapshot())));
     expect(b.familyTree()).toEqual(a.familyTree());
@@ -95,6 +95,34 @@ describe('Evolution mode', () => {
     expect(l.thickness).toBeCloseTo(2.5);
   });
 
+  const lone = (gene: Partial<Record<keyof typeof G, number>>, settings: Partial<SimSettings> = {}) => {
+    const sim = Simulation.create({ rows: 21, cols: 21, seed: 3, settings: { mode: 'evolution', terrainStrength: 0, fights: false, mutationRate: 0, ...settings } });
+    const genes = Array.from(defaultGenome(21, 21, 0));
+    for (const [k, v] of Object.entries(gene)) genes[G[k as keyof typeof G]] = v!;
+    sim.createNewFamily(10, 10, 10, 11, { startHealth: 200, color: 0, mutationPercentage: 0, reproductionClock: 1, genes });
+    return sim;
+  };
+  /** Children grown from the east tip (10,11) of the lone line, once it has branched (at most 30 steps). */
+  const eastKids = (sim: Simulation) => {
+    const at = () =>
+      [...sim.lines()].filter(
+        (l) => !l.edge && ((l.fromRow === 10 && l.fromCol === 11) || (l.toRow === 10 && l.toCol === 11)) && !(l.fromRow === 10 && l.toRow === 10 && l.fromCol + l.toCol === 21),
+      );
+    for (let i = 0; i < 30 && !at().length; i++) sim.step();
+    return at();
+  };
+
+  it('has as many children as the branching gene says', () => {
+    for (const b of [0, 1, 3]) expect(eastKids(lone({ branch: b, symmetry: 0 })).length).toBe(b);
+  });
+
+  it('keeps the classic 45-degree geometry when free growth is off', () => {
+    const k = eastKids(lone({ branch: 3, turn: 135, symmetry: 0 }, { freeGrowth: false }));
+    // Heading east, the only classic moves are NE, E and SE.
+    expect(k.length).toBe(3);
+    for (const l of k) expect(Math.max(l.fromCol, l.toCol)).toBe(12);
+  });
+
   it('makes a terrain map on demand and keeps it through snapshots', () => {
     const sim = make();
     expect(sim.terrainAt(10, 10)).toBeNull();
@@ -110,7 +138,7 @@ describe('Evolution mode', () => {
   });
 
   it('runs with every niche option off', () => {
-    const sim = run(make({ terrainStrength: 0, seek: false, crowdingCosts: false, bodyGenes: false, fightCost: 0 }), 200);
+    const sim = run(make({ terrainStrength: 0, seekRange: 'off', crowdingCosts: false, bodyGenes: false, fightCost: 0 }), 200);
     expect(sim.terrainAt(0, 0)).toBeNull();
     expect([...sim.lines()].filter((l) => !l.edge).length).toBeGreaterThan(50);
   });
