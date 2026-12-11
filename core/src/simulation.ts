@@ -848,6 +848,14 @@ export class Simulation {
     this.disconnect(a, b);
   }
 
+  /** Lines (not edges) meeting at a node. */
+  linesAt(row: number, col: number): number {
+    const node = this.index(row, col);
+    let n = 0;
+    for (let k = 0; k < this.deg[node]; k++) if (!(this.flags[node * MAX_DEGREE + k] & FLAG_EDGE)) n++;
+    return n;
+  }
+
   /** Evolution food at a node, or null while the food economy hasn't run. */
   evoFoodAt(row: number, col: number): number | null {
     return this.pantry ? this.pantry[this.index(row, col)] : null;

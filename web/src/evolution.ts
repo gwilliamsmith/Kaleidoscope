@@ -86,6 +86,17 @@ export function setFoodSource(fn: ((row: number, col: number) => number | null) 
   foodTop = top;
 }
 
+/** Empty (deep blue) through teal to packed (near white). */
+export function densityColor(t: number): number {
+  const a = [0x10, 0x1c, 0x48];
+  const m = [0x1f, 0x9e, 0xb0];
+  const b = [0xf2, 0xf6, 0xff];
+  const f0 = Math.max(0, Math.min(1, t));
+  const [p, q, f] = f0 < 0.5 ? [a, m, f0 * 2] : [m, b, (f0 - 0.5) * 2];
+  const ch = (k: number) => Math.round(p[k] * (1 - f) + q[k] * f);
+  return (ch(0) << 16) | (ch(1) << 8) | ch(2);
+}
+
 /** Empty (dim red) to full (bright yellow). */
 export function foodColor(t: number): number {
   const a = [0x5a, 0x1e, 0x24];

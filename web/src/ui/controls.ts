@@ -3,7 +3,7 @@ import { randomSeed } from '../features';
 import { DARK_OVERLAY_COLORS, DEFAULT_OVERLAY_COLORS, drawOverlay, type Cell, type OverlayColors, type OverlayState } from '../render/overlay';
 import { DEFAULT_SETTINGS, type GrowthMode, type LineInfo, type RunConfig, type SeedCount, type SimSettings } from '../sim';
 import { loadPrefs, savePrefs } from '../prefs';
-import { foodColor, terrainColor } from '../evolution';
+import { densityColor, foodColor, terrainColor } from '../evolution';
 import type { GroundMode } from '../render/ground';
 
 const $ = <T extends HTMLElement>(id: string) => {
@@ -302,23 +302,60 @@ export function mountControls(
   const groundSel = $<HTMLSelectElement>('ground');
   const groundLegend = $('ground-legend');
   const hex = (c: number) => `#${c.toString(16).padStart(6, '0')}`;
+  // Density: lines per node averaged over the node and its 8 neighbours (works in every mode).
+  const DENSITY_TOP = 4;
+  let densityGrid: Float32Array | null = null;
+  let densityStep = -1;
+  let densitySim: unknown = null;
+  const densitySample = (row: number, col: number): number => {
+    const sim = app.sim;
+    const rows = sim.rows;
+    const cols = sim.cols;
+    if (!densityGrid || densityGrid.length !== rows * cols || densityStep !== sim.stepCount || densitySim !== sim || (row === 0 && col === 0)) {
+      const raw = new Float32Array(rows * cols);
+      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) raw[r * cols + c] = sim.linesAt(r, c);
+      const out = new Float32Array(rows * cols);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          let sum = 0;
+          let n = 0;
+          for (let dr = -1; dr <= 1; dr++) {
+            for (let dc = -1; dc <= 1; dc++) {
+              const rr = r + dr;
+              const cc = c + dc;
+              if (rr < 0 || cc < 0 || rr >= rows || cc >= cols) continue;
+              sum += raw[rr * cols + cc];
+              n++;
+            }
+          }
+          out[r * cols + c] = sum / n / DENSITY_TOP;
+        }
+      }
+      densityGrid = out;
+      densityStep = sim.stepCount;
+      densitySim = sim;
+    }
+    return densityGrid[row * sim.cols + col];
+  };
   const setGround = (mode: GroundMode) => {
     groundSel.value = mode;
     if (mode === 'off') ui.overlay.ground = undefined;
     else if (mode === 'terrain') ui.overlay.ground = { mode, sample: (r, c) => app.sim.terrainAt(r, c), color: terrainColor };
-    else ui.overlay.ground = { mode, sample: (r, c) => { const f = app.sim.evoFoodAt(r, c); return f == null ? null : f / app.sim.evoFoodTop; }, color: foodColor };
+    else if (mode === 'food') ui.overlay.ground = { mode, sample: (r, c) => { const f = app.sim.evoFoodAt(r, c); return f == null ? null : f / app.sim.evoFoodTop; }, color: foodColor };
+    else ui.overlay.ground = { mode, sample: densitySample, color: densityColor };
     groundLegend.hidden = mode === 'off';
     if (mode !== 'off') {
-      const col = mode === 'terrain' ? terrainColor : foodColor;
+      const col = mode === 'terrain' ? terrainColor : mode === 'food' ? foodColor : densityColor;
       groundLegend.querySelector('i')!.setAttribute('style', `background:linear-gradient(90deg,${hex(col(0))},${hex(col(0.5))},${hex(col(1))})`);
-      groundLegend.querySelector('.lo')!.textContent = mode === 'terrain' ? 'barren' : 'empty';
-      groundLegend.querySelector('.hi')!.textContent = mode === 'terrain' ? 'rich' : 'full';
+      groundLegend.querySelector('.lo')!.textContent = mode === 'terrain' ? 'barren' : mode === 'food' ? 'empty' : '0';
+      groundLegend.querySelector('.hi')!.textContent = mode === 'terrain' ? 'rich' : mode === 'food' ? 'full' : `${DENSITY_TOP}+`;
     }
     savePrefs({ ground: mode });
     app.renderer.invalidateView();
   };
   groundSel.addEventListener('change', () => setGround(groundSel.value as GroundMode));
-  const cycleGround = () => setGround(groundSel.value === 'off' ? 'terrain' : groundSel.value === 'terrain' ? 'food' : 'off');
+  const GROUND_CYCLE: GroundMode[] = ['off', 'terrain', 'food', 'density'];
+  const cycleGround = () => setGround(GROUND_CYCLE[(GROUND_CYCLE.indexOf(groundSel.value as GroundMode) + 1) % GROUND_CYCLE.length]);
   setGround(loadPrefs().ground ?? 'off');
   $('export').addEventListener('click', async () => {
     const step = app.sim.stepCount;
@@ -536,7 +573,7 @@ export function mountCanvasInput(app: App, ui: UiState): void {
     if (cell) {
       const t = app.sim.terrainAt(cell.row, cell.col);
       const f = app.sim.evoFoodAt(cell.row, cell.col);
-      cellOut.textContent = `${cell.col}, ${cell.row}` + (t == null ? '' : ` · ground ${Math.round(t * 100)}%`) + (f == null ? '' : ` · food ${f.toFixed(1)}`);
+      cellOut.textContent = `${cell.col}, ${cell.row} · ${app.sim.linesAt(cell.row, cell.col)} lines` + (t == null ? '' : ` · ground ${Math.round(t * 100)}%`) + (f == null ? '' : ` · food ${f.toFixed(1)}`);
     } else cellOut.textContent = '–';
     const h = ui.overlay.hover;
     if ((h?.row !== cell?.row || h?.col !== cell?.col) && (ui.tool === 'draw' || ui.overlay.showNodes || ui.pick)) {

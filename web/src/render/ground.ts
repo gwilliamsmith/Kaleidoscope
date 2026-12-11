@@ -6,7 +6,7 @@
  */
 import type { Renderer } from './renderer';
 
-export type GroundMode = 'off' | 'terrain' | 'food';
+export type GroundMode = 'off' | 'terrain' | 'food' | 'density';
 
 export interface GroundSource {
   mode: GroundMode;
