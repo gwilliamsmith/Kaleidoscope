@@ -7,7 +7,7 @@ import type { App } from '../app';
 import { savePrefs, loadPrefs } from '../prefs';
 import { GENES, genomeColor } from '../sim';
 import { setLineLens, displayColor } from '../render/palette';
-import { LENSES, familyColor, fitRange, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
+import { LENSES, familyColor, fitRange, setTerrainSource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
 import { hexColor } from '../stats';
 
 const REFRESH_MS = 300;
@@ -28,6 +28,7 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
   const pop = $('evo-pop');
 
   for (const l of LENSES) lensSel.add(new Option(l.label, l.key));
+  setTerrainSource((r, c) => app.sim.terrainAt(r, c));
   const setLens = (key: LensKey) => {
     const lens = LENSES.find((l) => l.key === key) ?? LENSES[0];
     lensSel.value = lens.key;
@@ -59,6 +60,22 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
   });
   fights.addEventListener('change', () => {
     app.setSettings({ fights: fights.checked });
+    saveSettings();
+  });
+  const terrain = $<HTMLInputElement>('evo-terrain');
+  const terrainOut = $<HTMLOutputElement>('evo-terrain-out');
+  const seek = $<HTMLInputElement>('evo-seek');
+  const crowd = $<HTMLInputElement>('evo-crowd');
+  terrain.addEventListener('input', () => {
+    app.setSettings({ terrainStrength: Number(terrain.value) });
+    saveSettings();
+  });
+  seek.addEventListener('change', () => {
+    app.setSettings({ seek: seek.checked });
+    saveSettings();
+  });
+  crowd.addEventListener('change', () => {
+    app.setSettings({ crowdingCosts: crowd.checked });
     saveSettings();
   });
   const cost = $<HTMLInputElement>('evo-cost');
@@ -119,6 +136,10 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     size.value = String(Math.round(s.mutationSize * 4));
     sizeOut.textContent = `${s.mutationSize.toFixed(2)}×`;
     fights.checked = s.fights;
+    terrain.value = String(Math.round(s.terrainStrength));
+    terrainOut.textContent = s.terrainStrength > 0 ? String(Math.round(s.terrainStrength)) : 'Off';
+    seek.checked = s.seek;
+    crowd.checked = s.crowdingCosts;
     cost.value = String(Math.round(s.fightCost * 10));
     costOut.textContent = s.fightCost > 0 ? `${s.fightCost.toFixed(1)}×` : 'Free';
     cost.disabled = !s.fights;

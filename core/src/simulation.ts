@@ -31,7 +31,9 @@ import {
   defaultGenome,
   genomeColor,
   genomeDistance,
+  makeTerrain,
   mutateGenome,
+  terrainFit,
   type FamilyRecord,
 } from './genome.js';
 
@@ -93,6 +95,8 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   out.linkedPace = out.linkedPace === undefined ? DEFAULT_SETTINGS.linkedPace : Boolean(out.linkedPace);
   out.fightCost = num(out.fightCost, 0, 3, DEFAULT_SETTINGS.fightCost);
   out.bodyGenes = out.bodyGenes === undefined ? DEFAULT_SETTINGS.bodyGenes : Boolean(out.bodyGenes);
+  out.terrainStrength = num(out.terrainStrength, 0, 10, DEFAULT_SETTINGS.terrainStrength);
+  for (const k of ['seek', 'crowdingCosts'] as const) out[k] = out[k] === undefined ? DEFAULT_SETTINGS[k] : Boolean(out[k]);
   return out;
 }
 
@@ -146,6 +150,9 @@ export class Simulation {
 
   /** Evolution family tree, by family id. */
   private families = new Map<number, FamilyRecord>();
+  /** Evolution terrain (richness 0..1 per node), made on the first Evolution reproduction. */
+  private terrainMap: Float32Array | null = null;
+  private terrainSeed: number | null = null;
   /** Scratch genome for a child being made. */
   private readonly childGenes = new Float32Array(GC);
   private defaultGenes: Float32Array | null = null;
@@ -458,17 +465,19 @@ export class Simulation {
     const genes = this.genes;
     const pg = p * GC;
     const branch = genes[pg + G.branch];
-    const turn = genes[pg + G.turn];
-    const chance = (r: number, c: number) => {
-      // Side of the growth direction (x, y) the child is on: > 0 one way, < 0 the other.
-      const cross = x * (r - i) - y * (c - j);
-      const bias = cross > 0 ? 1 + turn : 1 - turn;
-      return Math.min(1, branch * bias);
+    const seek = this._settings.seek ? genes[pg + G.seek] : 0;
+    const family = this.family[p];
+    const chance = (r: number, c: number, base: number) => {
+      if (seek === 0 || r < 0 || r >= this.rows || c < 0 || c >= cols) return base;
+      // Seek: more likely toward other families (seek > 0) or toward empty nodes (seek < 0).
+      const t = r * cols + c;
+      const s = this.deg[t] === 0 ? -1 : this.holdsOtherFamily(t, family) ? 1 : 0;
+      return Math.max(0, Math.min(1, base * (1 + seek * s)));
     };
     const tries: [number, number, number][] = [
-      [sides[0][0], sides[0][1], chance(sides[0][0], sides[0][1])],
-      [sides[1][0], sides[1][1], chance(sides[1][0], sides[1][1])],
-      [straight[0], straight[1], genes[pg + G.straight]],
+      [sides[0][0], sides[0][1], chance(sides[0][0], sides[0][1], branch)],
+      [sides[1][0], sides[1][1], chance(sides[1][0], sides[1][1], branch)],
+      [straight[0], straight[1], chance(straight[0], straight[1], genes[pg + G.straight])],
     ];
 
     // Appetite: eat from this node when branching (only when Consume is on).
@@ -545,7 +554,7 @@ export class Simulation {
       }
     }
 
-    const { health, delay } = this.tradeOffs(child, appetite, bite);
+    const { health, delay } = this.tradeOffs(child, appetite, bite, t);
     const gti: Gti = {
       startHealth: Math.max(1, health + stolen),
       color: genomeColor(child),
@@ -559,6 +568,50 @@ export class Simulation {
     };
     const curve = child[G.curve];
     this.biconnect(node, t, gti, curve > 0.05 ? 1 : 0, curve * 1.1);
+  }
+
+  /** True if a non-edge line of a family other than `family` touches `node`. */
+  private holdsOtherFamily(node: number, family: number): boolean {
+    const base = node * MAX_DEGREE;
+    for (let k = 0; k < this.deg[node]; k++) {
+      const s = base + k;
+      if (this.family[s] !== family && !this.isEdgeHalf(node, s)) return true;
+    }
+    return false;
+  }
+
+  /** Share (0..1) of a node's neighbours that have lines. */
+  private crowding(node: number): number {
+    const i = Math.trunc(node / this.cols);
+    const j = node - i * this.cols;
+    let taken = 0;
+    let n = 0;
+    for (let di = -1; di <= 1; di++) {
+      for (let dj = -1; dj <= 1; dj++) {
+        if (!di && !dj) continue;
+        const r = i + di;
+        const c = j + dj;
+        if (r < 0 || r >= this.rows || c < 0 || c >= this.cols) continue;
+        n++;
+        if (this.deg[r * this.cols + c] > 0) taken++;
+      }
+    }
+    return n ? taken / n : 0;
+  }
+
+  /** The terrain map, made (from one draw of the sim's random numbers) the first time it's needed. */
+  private terrain(): Float32Array {
+    if (!this.terrainMap) {
+      if (this.terrainSeed === null) this.terrainSeed = this.rng.nextInt();
+      this.terrainMap = makeTerrain(this.rows, this.cols, this.terrainSeed);
+    }
+    return this.terrainMap;
+  }
+
+  /** Terrain richness (0 barren .. 1 rich) at a node, or null before Evolution made the map. */
+  terrainAt(row: number, col: number): number | null {
+    if (this.terrainSeed === null) return null;
+    return this.terrain()[this.index(row, col)];
   }
 
   /** Take `damage` health from the line whose half `s` is at `node` (both halves). */
@@ -578,9 +631,12 @@ export class Simulation {
    * - living longer than the seed lifespan slows growth (a tip matures before branching);
    * - waiting longer before branching buys health;
    * - aggression and appetite cost health; food eaten adds health;
-   * - with body genes, thick (armoured) lines live shorter (health / sqrt(thickness)).
+   * - with body genes, thick (armoured) lines live shorter (health / sqrt(thickness));
+   * - with terrain, a genome that misfits its ground (see terrainPreference) starts weaker;
+   * - with crowding costs, bushy lines lose health where neighbours are taken, and very
+   *   mutable lines have weaker children.
    */
-  private tradeOffs(child: Float32Array, appetite: number, bite: number): { health: number; delay: number } {
+  private tradeOffs(child: Float32Array, appetite: number, bite: number, at: number): { health: number; delay: number } {
     const base = this.defaultGenome()[G.lifespan];
     const lifespan = child[G.lifespan];
     const children = 2 * child[G.branch] + child[G.straight];
@@ -588,8 +644,15 @@ export class Simulation {
     const mature = lifespan > base ? (2 * (lifespan - base)) / base : 0;
     const delay = Math.round(child[G.delay] + mature);
     const armour = this._settings.bodyGenes ? 1 / Math.sqrt(child[G.thickness]) : 1;
+    let niche = 1;
+    const ts = this._settings.terrainStrength;
+    if (ts > 0) niche *= terrainFit(child, 0, this.terrain()[at], ts);
+    if (this._settings.crowdingCosts) {
+      niche *= 1 - 0.6 * child[G.branch] * this.crowding(at);
+      niche *= 1 - 0.4 * child[G.mutability];
+    }
     const health =
-      lifespan * share * armour * (1 + 0.1 * child[G.delay]) * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) +
+      lifespan * share * armour * niche * (1 + 0.1 * child[G.delay]) * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) +
       bite * 3;
     return { health: Math.max(1, Math.round(health)), delay };
   }
@@ -1263,6 +1326,7 @@ export class Simulation {
       halves,
       genes: this.snapshotGenes(),
       families: [...this.families.values()].map((f) => ({ ...f, founder: [...f.founder] })),
+      ...(this.terrainSeed !== null ? { terrainSeed: this.terrainSeed } : {}),
     };
   }
 
@@ -1294,6 +1358,7 @@ export class Simulation {
     const def = sim.defaultGenome();
     const genes = Array.isArray(snap.genes) && snap.genes.length === snap.halves.length * GC ? snap.genes : null;
     for (const f of snap.families ?? []) sim.families.set(f.id, { ...f, founder: [...f.founder] });
+    if (typeof snap.terrainSeed === 'number') sim.terrainSeed = snap.terrainSeed;
     for (let hi = 0; hi < snap.halves.length; hi++) {
       const h = snap.halves[hi];
       const node = h[0];

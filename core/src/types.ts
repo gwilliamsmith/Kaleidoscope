@@ -56,6 +56,15 @@ export interface SimSettings {
    * evasion (attacks on it miss more, but its own attacks are weaker). Default true.
    */
   bodyGenes: boolean;
+  /**
+   * Evolution mode: strength (0..10) of the rich/barren terrain map. Children that misfit
+   * their ground start with health x exp(-strength x mean squared misfit). 0 = no terrain. Default 6.
+   */
+  terrainStrength: number;
+  /** Evolution mode: the seek gene steers growth toward empty space or toward other families. Default true. */
+  seek: boolean;
+  /** Evolution mode: bushy lines lose health in crowded spots and very mutable lines have weaker children. Default true. */
+  crowdingCosts: boolean;
 }
 
 export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
@@ -75,6 +84,9 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   linkedPace: true,
   fightCost: 0.5,
   bodyGenes: true,
+  terrainStrength: 6,
+  seek: true,
+  crowdingCosts: true,
 });
 
 export interface SimConfig {
@@ -160,4 +172,6 @@ export interface SimSnapshot {
   genes?: number[];
   /** Evolution family tree. Missing in older saves. */
   families?: FamilyRecord[];
+  /** Seed of the Evolution terrain map, once one was made. */
+  terrainSeed?: number;
 }

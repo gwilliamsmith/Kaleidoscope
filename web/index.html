@@ -153,9 +153,15 @@
               <input id="evo-cost" type="range" min="0" max="30" step="1" />
             </label>
             <label class="switch"><input id="evo-body" type="checkbox" /><span>Armour &amp; evasion</span><small>Thick lines defend better but live shorter; bent lines dodge attacks but strike weakly</small></label>
+            <label class="field">
+              <span class="label-row" title="How much it costs a line to grow on ground that doesn't suit its genes. Rich ground suits hungry, fast, bushy, armoured lines; barren ground suits frugal, slow, sparse, thin, long-lived ones. Off: no terrain.">Terrain strength <output id="evo-terrain-out"></output></span>
+              <input id="evo-terrain" type="range" min="0" max="10" step="1" />
+            </label>
+            <label class="switch"><input id="evo-seek" type="checkbox" /><span>Seek</span><small>Lines steer toward empty space (explorers) or toward other families (raiders)</small></label>
+            <label class="switch"><input id="evo-crowd" type="checkbox" /><span>Crowding costs</span><small>Bushy lines suffer where neighbours are taken; very mutable lines have weaker children</small></label>
             <label class="switch"><input id="evo-age" type="checkbox" /><span>Age weakens defence</span><small>Old lines lose fights more; winners take half the loser's health</small></label>
             <label class="switch"><input id="evo-pace" type="checkbox" /><span>Pace of life</span><small>Lifespan and growth delay mutate together: live longer, grow slower</small></label>
-            <p class="hint subtle">Seeds start with the Mutation rate (Rules) as their mutability, then it evolves. Appetite only matters with Consume on.</p>
+            <p class="hint subtle">Seeds start with the Mutation rate (Rules) as their mutability, then it evolves. Hover a gene below to see what it does.</p>
             <div id="evo-pop"></div>
           </div>
         </details>

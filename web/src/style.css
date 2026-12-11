@@ -238,3 +238,4 @@ button.toggle[aria-pressed='true'] { color: var(--accent); }
 .evo-tree-row.extinct { opacity: .55; }
 .evo-legend button { padding: 2px 8px; font-size: 11px; }
 #mode button { font-size: 12px; padding: 6px 2px; }
+.evo-tree-row .num { white-space: nowrap; }

@@ -4,7 +4,7 @@
  */
 import { GENES, GENE_COUNT, denormGene, genomeColor, hsl, normGene, type FamilyRecord, type LineView } from './sim';
 
-export type LensKey = 'genome' | 'family' | (typeof GENES)[number]['key'];
+export type LensKey = 'genome' | 'family' | 'terrain' | (typeof GENES)[number]['key'];
 
 export interface Lens {
   key: LensKey;
@@ -37,6 +37,10 @@ export function familyColor(family: number): number {
 export const LENSES: Lens[] = [
   { key: 'genome', label: 'Genome (combined)', color: null },
   { key: 'family', label: 'Family', color: (l) => familyColor(l.family) },
+  { key: 'terrain', label: 'Terrain (barren → rich)', color: (l) => {
+    const r = terrainSource?.(l.fromRow, l.fromCol);
+    return r == null ? undefined : terrainColor(r);
+  } },
   ...GENES.map((g, i) => ({
     key: g.key,
     label: g.label,
@@ -44,6 +48,24 @@ export const LENSES: Lens[] = [
     color: (l: LineView) => (l.genes ? gradient((normGene(i, l.genes[i]) - range.lo) / (range.hi - range.lo)) : undefined),
   })),
 ];
+
+let terrainSource: ((row: number, col: number) => number | null) | null = null;
+
+/** Where the terrain lens reads ground richness (the current sim). */
+export function setTerrainSource(fn: ((row: number, col: number) => number | null) | null): void {
+  terrainSource = fn;
+}
+
+/** Barren (dusty brown) to rich (deep green). */
+export function terrainColor(r: number): number {
+  const a = [0x8a, 0x5a, 0x2b];
+  const m = [0xc9, 0xb8, 0x6a];
+  const b = [0x1f, 0x9e, 0x4a];
+  const t = Math.max(0, Math.min(1, r));
+  const [p, q, f] = t < 0.5 ? [a, m, t * 2] : [m, b, (t - 0.5) * 2];
+  const ch = (k: number) => Math.round(p[k] * (1 - f) + q[k] * f);
+  return (ch(0) << 16) | (ch(1) << 8) | ch(2);
+}
 
 /** Normalised gene range the gradient spans (fitted to the population by fitRange). */
 const range = { lo: 0, hi: 1 };

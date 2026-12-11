@@ -94,4 +94,24 @@ describe('Evolution mode', () => {
     const l = [...sim.lines()].find((x) => !x.edge)!;
     expect(l.thickness).toBeCloseTo(2.5);
   });
+
+  it('makes a terrain map on demand and keeps it through snapshots', () => {
+    const sim = make();
+    expect(sim.terrainAt(10, 10)).toBeNull();
+    run(sim, 50);
+    const values = [0, 15, 30, 45, 60].flatMap((r) => [0, 15, 30, 45, 60].map((c) => sim.terrainAt(r, c)!));
+    for (const v of values) expect(v).toBeGreaterThanOrEqual(0);
+    expect(Math.max(...values) - Math.min(...values)).toBeGreaterThan(0.2);
+    const b = Simulation.fromSnapshot(JSON.parse(JSON.stringify(sim.snapshot())));
+    expect(b.terrainAt(30, 45)).toBe(sim.terrainAt(30, 45));
+    run(sim, 100);
+    run(b, 100);
+    expect(b.canonical()).toBe(sim.canonical());
+  });
+
+  it('runs with every niche option off', () => {
+    const sim = run(make({ terrainStrength: 0, seek: false, crowdingCosts: false, bodyGenes: false, fightCost: 0 }), 200);
+    expect(sim.terrainAt(0, 0)).toBeNull();
+    expect([...sim.lines()].filter((l) => !l.edge).length).toBeGreaterThan(50);
+  });
 });
