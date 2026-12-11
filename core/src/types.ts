@@ -22,6 +22,12 @@ export interface SimSettings {
   depthColorInterval: number;
   /** Graph.seed1/2/4/8: which seed counts generateSeeds may pick. Default all. */
   seedCounts: SeedCount[];
+  /**
+   * Mutation chance given to seed lines, out of MUTATION_DIVISOR (20000), passed on to
+   * their children. Java's seeds always had 0, so Mutation mode only did anything after a
+   * line with a mutation chance was placed by hand. Default 0 (Java behaviour).
+   */
+  mutationRate: number;
 }
 
 export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
@@ -33,6 +39,7 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   curves: false,
   depthColorInterval: 1,
   seedCounts: [1, 2, 4, 8] as SeedCount[],
+  mutationRate: 0,
 });
 
 export interface SimConfig {

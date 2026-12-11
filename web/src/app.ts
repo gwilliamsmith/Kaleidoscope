@@ -149,6 +149,16 @@ export class App implements AppHandle {
     this.emitChange();
   }
 
+  /**
+   * Mutation chance (out of 20000) for every non-edge line now on the grid and
+   * for future seeds. Kept in the run config like the other rules.
+   */
+  setMutationRate(rate: number): void {
+    this._sim.setMutationRate(rate);
+    this._config = { ...this._config, settings: { ...this._config.settings, mutationRate: this._sim.settings.mutationRate } };
+    this.emitChange();
+  }
+
   /** Start a fresh seeded run, optionally fast-forwarded to `stepTo`. */
   startRun(config: RunConfig, stepTo = 0): void {
     const sim = createRun(config);

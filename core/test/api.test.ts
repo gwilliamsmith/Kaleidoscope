@@ -78,3 +78,30 @@ describe('Simulation API', () => {
     expect(() => sim.connect(0, 0, 9, 9, { startHealth: 1, color: 0, mutationPercentage: 0, reproductionClock: 1 })).toThrow(RangeError);
   });
 });
+
+describe('mutation rate', () => {
+  const colours = (sim: Simulation) => new Set([...sim.lines()].filter((l) => !l.edge).map((l) => l.color));
+  it('seed lines get the rate, so mutation mode changes colours', () => {
+    const still = Simulation.create({ rows: 41, cols: 41, seed: 3, settings: { mode: 'mutation' } });
+    still.refreshSeed();
+    const mutating = Simulation.create({ rows: 41, cols: 41, seed: 3, settings: { mode: 'mutation', mutationRate: 4000 } });
+    mutating.refreshSeed();
+    for (let i = 0; i < 40; i++) {
+      still.step();
+      mutating.step();
+    }
+    expect(colours(still).size).toBe(1);
+    expect(colours(mutating).size).toBeGreaterThan(5);
+  });
+
+  it('setMutationRate applies to lines already on the grid but not edges', () => {
+    const sim = Simulation.create({ rows: 21, cols: 21, seed: 9, settings: { mode: 'mutation' } });
+    sim.refreshSeed();
+    sim.setMutationRate(20000);
+    const snap = sim.snapshot();
+    for (const h of snap.halves) expect(h[6]).toBe(h[10] & 1 ? 0 : 20000);
+    expect(sim.settings.mutationRate).toBe(20000);
+    sim.setMutationRate(99999);
+    expect(sim.settings.mutationRate).toBe(20000);
+  });
+});

@@ -63,6 +63,8 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   if (!VALID_DEPTH_INTERVALS.includes(out.depthColorInterval)) {
     throw new RangeError(`depthColorInterval must be a factor of 255, got ${out.depthColorInterval}`);
   }
+  const rate = Number(out.mutationRate);
+  out.mutationRate = Number.isFinite(rate) ? Math.max(0, Math.min(MUTATION_DIVISOR, Math.round(rate))) : 0;
   return out;
 }
 
@@ -199,6 +201,22 @@ export class Simulation {
   /** Changes settings mid-run. Note `consume` only affects node food at create() time, as in Java. */
   setSettings(partial: Partial<SimSettings>): void {
     this._settings = normalizeSettings(partial, this._settings);
+  }
+
+  /**
+   * Set the mutation rate (out of MUTATION_DIVISOR) for future seed lines and for
+   * every line already on the grid except edges, so it takes effect mid-run.
+   */
+  setMutationRate(rate: number): void {
+    this.setSettings({ mutationRate: rate });
+    const r = this._settings.mutationRate;
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      for (let k = 0; k < this.deg[node]; k++) {
+        const s = node * MAX_DEGREE + k;
+        if (!(this.flags[s] & FLAG_EDGE)) this.mutatePct[s] = r;
+      }
+    }
   }
 
   index(row: number, col: number): number {
@@ -890,7 +908,7 @@ export class Simulation {
         n1x = steps;
         n2x = n1x - 1;
       }
-      const gti: Gti = { startHealth: rows + cols, color: BLACK, mutationPercentage: 0, reproductionClock: 0, edge: false, family: 0, depthColorIndex: 0 };
+      const gti: Gti = { startHealth: rows + cols, color: BLACK, mutationPercentage: this._settings.mutationRate, reproductionClock: 0, edge: false, family: 0, depthColorIndex: 0 };
       const [dir, sev] = this.curve();
       this.biconnect(this.index(n1y, n1x), this.index(n2y, n2x), gti, dir, sev);
     }

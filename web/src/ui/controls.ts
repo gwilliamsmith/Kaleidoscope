@@ -67,6 +67,8 @@ export function mountControls(
   const editedNote = $('edited-note');
   const zoomLabel = $<HTMLOutputElement>('zoom-out-label');
   const curves = $<HTMLInputElement>('set-curves');
+  const mutationRate = $<HTMLInputElement>('mutation-rate');
+  const mutationRateOut = $<HTMLOutputElement>('mutation-rate-out');
   const depthInterval = $<HTMLSelectElement>('set-depth-interval');
   const lineScale = $<HTMLInputElement>('line-scale');
   const lineScaleOut = $<HTMLOutputElement>('line-scale-out');
@@ -191,6 +193,10 @@ export function mountControls(
       if (key === 'consume') app.notify?.('Consume takes effect when you restart the run.');
     });
   }
+  mutationRate.addEventListener('input', () => {
+    app.setMutationRate(Math.round((MUTATION_STEPS[Number(mutationRate.value)] ?? 0) * 200));
+    saveSettings();
+  });
   curves.addEventListener('change', () => {
     app.setSettings({ curves: curves.checked });
     saveSettings();
@@ -364,6 +370,9 @@ export function mountControls(
     }
     for (const [id, key] of rules) $<HTMLInputElement>(id).checked = Boolean(app.sim.settings[key]);
     curves.checked = app.sim.settings.curves;
+    const pct = app.sim.settings.mutationRate / 200;
+    mutationRate.value = String(nearestStep(pct));
+    mutationRateOut.textContent = `${formatPct(pct)}${app.sim.mode === 'mutation' ? '' : ' (Mutation mode only)'}`;
     depthInterval.value = String(app.sim.settings.depthColorInterval);
     if (brushCycle.checked && app.cycleBase === 0) queueMicrotask(syncCycle);
     cyclesWrap.hidden = app.cycleBase <= 0;
@@ -412,7 +421,7 @@ export function brushInfo(): { info: LineInfo; symmetry: Symmetry } {
     info: {
       startHealth: clampInt($<HTMLInputElement>('brush-health').value, 1, 100000, 50),
       reproductionClock: clampInt($<HTMLInputElement>('brush-clock').value, 1, 100000, 1),
-      mutationPercentage: clampInt($<HTMLInputElement>('brush-mutation').value, 0, 20000, 0),
+      mutationPercentage: Math.round(clampNum($<HTMLInputElement>('brush-mutation').value, 0, 100, 0) * 200),
       color,
       edge: $<HTMLInputElement>('brush-edge').checked,
     },
@@ -571,6 +580,26 @@ export function mountCanvasInput(app: App, ui: UiState): void {
 
 function isNeighbour(a: Cell, b: Cell): boolean {
   return Math.max(Math.abs(a.row - b.row), Math.abs(a.col - b.col)) === 1;
+}
+
+/** Mutation rate slider stops, in percent per reproduction. */
+const MUTATION_STEPS = [0, 0.1, 0.25, 0.5, 1, 2, 5, 10, 20, 35, 50, 75, 100];
+
+function nearestStep(pct: number): number {
+  let best = 0;
+  for (let i = 1; i < MUTATION_STEPS.length; i++) {
+    if (Math.abs(MUTATION_STEPS[i] - pct) < Math.abs(MUTATION_STEPS[best] - pct)) best = i;
+  }
+  return best;
+}
+
+function formatPct(p: number): string {
+  return `${p < 1 && p > 0 ? p.toFixed(2).replace(/0$/, '') : Math.round(p * 10) / 10}%`;
+}
+
+function clampNum(v: string, lo: number, hi: number, fallback: number): number {
+  const n = Number.parseFloat(v);
+  return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback;
 }
 
 function distance(pts: { x: number; y: number }[]): number {

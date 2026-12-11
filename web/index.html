@@ -89,7 +89,7 @@
             <div class="row">
               <label class="field grow" title="Steps the line lives (Java default 50)"><span>Health</span><input id="brush-health" type="number" min="1" max="100000" value="50" /></label>
               <label class="field grow" title="Steps between reproductions (Java default 1)"><span>Repro clock</span><input id="brush-clock" type="number" min="1" max="100000" value="1" /></label>
-              <label class="field grow" title="Mutation chance out of 20000"><span>Mutation</span><input id="brush-mutation" type="number" min="0" max="20000" value="0" /></label>
+              <label class="field grow" title="Chance this line (and its children) mutates when reproducing, in Mutation mode"><span>Mutation %</span><input id="brush-mutation" type="number" min="0" max="100" step="0.5" value="5" /></label>
             </div>
             <label class="switch"><input id="brush-edge" type="checkbox" /><span>Edge line</span><small>Never decays or grows, like the grid border</small></label>
             <label class="switch"><input id="brush-cycle" type="checkbox" /><span>Set cycle length</span><small>The next line's health becomes the cycle length shown in the counter</small></label>
@@ -105,8 +105,12 @@
           <summary>Rules</summary>
           <div class="body">
             <label class="switch"><input id="set-trim" type="checkbox" /><span>Trim</span><small>Lines lose 1 health per step</small></label>
-            <label class="switch"><input id="set-mutate-color" type="checkbox" /><span>Mutate colour</span><small>Mutations shift colour</small></label>
-            <label class="switch"><input id="set-mutate-health" type="checkbox" /><span>Mutate health</span><small>Mutations change health</small></label>
+            <label class="field">
+              <span class="label-row" title="Chance that a line mutates each time it reproduces, in Mutation mode. Applies to the lines on the grid now and to new seeds.">Mutation rate <output id="mutation-rate-out"></output></span>
+              <input id="mutation-rate" type="range" min="0" max="12" step="1" />
+            </label>
+            <label class="switch"><input id="set-mutate-color" type="checkbox" /><span>Mutate colour</span><small>Mutations shift colour (Mutation mode)</small></label>
+            <label class="switch"><input id="set-mutate-health" type="checkbox" /><span>Mutate health</span><small>Mutations change lifespan (Mutation mode)</small></label>
             <label class="switch"><input id="set-consume" type="checkbox" /><span>Consume</span><small>Lines eat node food (applies on restart)</small></label>
             <label class="switch"><input id="set-curves" type="checkbox" /><span>Curved lines</span><small>New lines bend slightly (existing lines stay as they are)</small></label>
             <label class="field">
