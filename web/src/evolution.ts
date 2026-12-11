@@ -2,9 +2,9 @@
  * Evolution mode helpers for the viewer: colour lenses and population
  * statistics (gene averages over time, family tree). Display only.
  */
-import { GENES, GENE_COUNT, denormGene, genomeColor, hsl, normGene, type FamilyRecord, type LineView } from './sim';
+import { G, GENES, GENE_COUNT, denormGene, genomeColor, hsl, normGene, type FamilyRecord, type LineView } from './sim';
 
-export type LensKey = 'genome' | 'family' | 'terrain' | (typeof GENES)[number]['key'];
+export type LensKey = 'genome' | 'rgb' | 'family' | 'terrain' | (typeof GENES)[number]['key'];
 
 export interface Lens {
   key: LensKey;
@@ -36,6 +36,20 @@ export function familyColor(family: number): number {
 
 export const LENSES: Lens[] = [
   { key: 'genome', label: 'Genome (combined)', color: null },
+  {
+    key: 'rgb',
+    label: 'Three genes as red, green, blue',
+    color: (l) => {
+      if (!l.genes) return undefined;
+      const ch = (k: number) => {
+        const g = rgb.genes[k];
+        const r = rgb.ranges[k];
+        const t = (normGene(g, l.genes![g]) - r.lo) / (r.hi - r.lo);
+        return Math.round(40 + 215 * Math.max(0, Math.min(1, t)));
+      };
+      return (ch(0) << 16) | (ch(1) << 8) | ch(2);
+    },
+  },
   { key: 'family', label: 'Family', color: (l) => familyColor(l.family) },
   { key: 'terrain', label: 'Terrain (barren → rich)', color: (l) => {
     const r = terrainSource?.(l.fromRow, l.fromCol);
@@ -69,6 +83,21 @@ export function terrainColor(r: number): number {
 
 /** Normalised gene range the gradient spans (fitted to the population by fitRange). */
 const range = { lo: 0, hi: 1 };
+
+/** The red/green/blue lens: which gene drives each channel and its fitted range. */
+export const rgb = {
+  genes: [G.aggression, G.appetite, G.lifespan] as number[],
+  ranges: [{ lo: 0, hi: 1 }, { lo: 0, hi: 1 }, { lo: 0, hi: 1 }],
+};
+
+/** Fit each red/green/blue channel to the population; returns [lo, hi] in gene units per channel. */
+export function fitRgb(lines: LineView[]): [number, number][] {
+  return rgb.genes.map((g, k) => {
+    const out = fitRange(lines, g);
+    rgb.ranges[k] = { ...range };
+    return out;
+  });
+}
 
 /**
  * Stretch the gradient over the middle 96% of the population's values for one

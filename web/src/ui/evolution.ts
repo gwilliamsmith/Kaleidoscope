@@ -5,9 +5,9 @@
  */
 import type { App } from '../app';
 import { savePrefs, loadPrefs } from '../prefs';
-import { GENES, genomeColor } from '../sim';
+import { GENES, HUE_WHEEL, genomeColor, hsl } from '../sim';
 import { setLineLens, displayColor } from '../render/palette';
-import { LENSES, familyColor, fitRange, setTerrainSource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
+import { LENSES, familyColor, fitRange, fitRgb, rgb, setTerrainSource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
 import { hexColor } from '../stats';
 
 const REFRESH_MS = 300;
@@ -29,11 +29,35 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
 
   for (const l of LENSES) lensSel.add(new Option(l.label, l.key));
   setTerrainSource((r, c) => app.sim.terrainAt(r, c));
+  const rgbBox = $('evo-rgb');
+  const wheel = $('evo-wheel');
+  const rgbSelects = [...rgbBox.querySelectorAll('select')];
+  const savedRgb = loadPrefs().evoRgb;
+  rgbSelects.forEach((sel, k) => {
+    for (const g of GENES) sel.add(new Option(g.label, g.key));
+    const saved = GENES.findIndex((g) => g.key === savedRgb?.[k]);
+    if (saved >= 0) rgb.genes[k] = saved;
+    sel.value = GENES[rgb.genes[k]].key;
+    sel.addEventListener('change', () => {
+      rgb.genes[k] = GENES.findIndex((g) => g.key === sel.value);
+      savePrefs({ evoRgb: rgb.genes.map((i) => GENES[i].key) });
+      setLens('rgb');
+    });
+  });
+  $('evo-rgb-refit').addEventListener('click', () => setLens('rgb'));
+  drawWheel(wheel.querySelector('canvas')!);
+
   const setLens = (key: LensKey) => {
     const lens = LENSES.find((l) => l.key === key) ?? LENSES[0];
     lensSel.value = lens.key;
     setLineLens(lens.color);
     legend.hidden = lens.gene === undefined;
+    wheel.hidden = lens.key !== 'genome';
+    rgbBox.hidden = lens.key !== 'rgb';
+    if (lens.key === 'rgb') {
+      const ranges = fitRgb([...app.sim.lines()]);
+      rgbBox.querySelectorAll('output').forEach((o, k) => (o.textContent = `${fmt(ranges[k][0])}–${fmt(ranges[k][1])}`));
+    }
     if (lens.gene !== undefined) {
       const [lo, hi] = fitRange(app.sim.lines(), lens.gene);
       $('evo-legend-lo').textContent = fmt(lo);
@@ -201,6 +225,42 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     refresh();
   });
   refresh();
+}
+
+/** Colour-wheel legend for the combined genome colour. */
+function drawWheel(c: HTMLCanvasElement): void {
+  const g = c.getContext('2d');
+  if (!g) return;
+  const w = c.height;
+  const cx = c.width / 2;
+  const cy = c.height / 2;
+  const R = w * 0.27;
+  g.clearRect(0, 0, c.width, c.height);
+  for (let a = 0; a < 360; a++) {
+    const t0 = (a / 360) * 2 * Math.PI;
+    const t1 = ((a + 1.5) / 360) * 2 * Math.PI;
+    g.beginPath();
+    g.moveTo(cx, cy);
+    // Canvas y points down, so negate the angle to keep counter-clockwise like the maths.
+    g.arc(cx, cy, R, -t1, -t0);
+    g.closePath();
+    g.fillStyle = hexColor(hsl(a / 360, 0.85, 0.55));
+    g.fill();
+  }
+  g.beginPath();
+  g.arc(cx, cy, R * 0.45, 0, 2 * Math.PI);
+  g.fillStyle = getComputedStyle(c).getPropertyValue('--card').trim() || '#1b1e27';
+  g.fill();
+  g.font = `${Math.round(w / 19)}px system-ui, sans-serif`;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = getComputedStyle(c).color || '#ddd';
+  for (const { gene, hue } of HUE_WHEEL) {
+    const t = hue * 2 * Math.PI;
+    const x = cx + Math.cos(t) * (R + w * 0.1) * 1.25;
+    const y = cy - Math.sin(t) * (R + w * 0.1);
+    g.fillText(`${GENES[gene].label} ↑`, x, y);
+  }
 }
 
 function drawSpark(c: HTMLCanvasElement, samples: GeneSample[], gene: number): void {

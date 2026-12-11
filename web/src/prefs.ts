@@ -17,6 +17,8 @@ export interface Prefs {
   brush?: Record<string, string | boolean>;
   /** Evolution card colour lens. */
   evoLens?: string;
+  /** Genes (keys) driving red, green and blue in the RGB lens. */
+  evoRgb?: string[];
 }
 
 const KEY = 'kaleidoscope.prefs';

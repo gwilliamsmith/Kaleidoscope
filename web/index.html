@@ -139,6 +139,16 @@
               <select id="evo-lens"></select>
             </label>
             <div class="evo-legend" id="evo-legend" hidden><span id="evo-legend-lo"></span><span class="evo-grad"></span><span id="evo-legend-hi"></span><button type="button" id="evo-rescale" title="Fit the colours to the lines on the grid now">Refit</button></div>
+            <div class="evo-rgb" id="evo-rgb" hidden>
+              <label><span class="chan r">Red</span><select data-ch="0"></select><output></output></label>
+              <label><span class="chan g">Green</span><select data-ch="1"></select><output></output></label>
+              <label><span class="chan b">Blue</span><select data-ch="2"></select><output></output></label>
+              <p class="hint subtle">Each channel is stretched over the population's current range (dim = low, bright = high). <button type="button" id="evo-rgb-refit">Refit</button></p>
+            </div>
+            <div class="evo-wheel" id="evo-wheel" hidden>
+              <canvas width="560" height="400" aria-label="Which gene pulls the colour which way"></canvas>
+              <p class="hint subtle">Each behaviour gene pulls the hue toward its label when high and toward the opposite side when low. Mutability sets how vivid a line is, lifespan how light.</p>
+            </div>
             <label class="field">
               <span class="label-row" title="How far a child's genes must drift from its family's founder before it starts a new family. Off: families never split.">Speciation threshold <output id="evo-threshold-out"></output></span>
               <input id="evo-threshold" type="range" min="0" max="50" step="1" />

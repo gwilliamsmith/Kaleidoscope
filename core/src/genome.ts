@@ -128,13 +128,17 @@ export function genomeDistance(a: ArrayLike<number>, aOff: number, b: ArrayLike<
 }
 
 /**
- * Behaviour genes, each with its own direction on the colour wheel. A genome's
- * hue is the direction of the sum, so similar genomes get similar hues and a
- * lineage's colour drifts as its genes do.
+ * Behaviour genes, each with its own direction on the colour wheel (k / 8 of a
+ * turn, 0 = red). A gene above the middle of its range pulls the hue toward its
+ * direction, below the middle toward the opposite side; the hue is the direction
+ * of the sum. Similar genomes get similar hues and a lineage's colour drifts as
+ * its genes do. Genes opposite each other on the wheel (e.g. delay and appetite)
+ * pull against each other.
  */
 const HUE_GENES = [G.delay, G.branch, G.straight, G.seek, G.appetite, G.aggression, G.curve, G.thickness];
-/** Hue turns this many times faster than the gene vector, so small drifts show. */
-const HUE_GAIN = 2;
+
+/** Where each behaviour gene points on the colour wheel (hue 0..1), for legends. */
+export const HUE_WHEEL: readonly { gene: number; hue: number }[] = HUE_GENES.map((gene, k) => ({ gene, hue: k / HUE_GENES.length }));
 
 /** 0xRRGGBB for a genome: hue from behaviour, saturation from mutability, lightness from lifespan. */
 const HUE_COS = HUE_GENES.map((_, k) => Math.cos((2 * Math.PI * k) / HUE_GENES.length));
@@ -148,7 +152,7 @@ export function genomeColor(genes: ArrayLike<number>, off = 0): number {
     x += v * HUE_COS[k];
     y += v * HUE_SIN[k];
   }
-  let hue = ((Math.atan2(y, x) / (2 * Math.PI)) * HUE_GAIN) % 1;
+  let hue = (Math.atan2(y, x) / (2 * Math.PI)) % 1;
   if (hue < 0) hue += 1;
   const sat = 0.45 + 0.55 * Math.sqrt(normGene(G.mutability, genes[off + G.mutability]));
   const light = 0.3 + 0.4 * normGene(G.lifespan, genes[off + G.lifespan]);

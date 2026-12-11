@@ -239,3 +239,13 @@ button.toggle[aria-pressed='true'] { color: var(--accent); }
 .evo-legend button { padding: 2px 8px; font-size: 11px; }
 #mode button { font-size: 12px; padding: 6px 2px; }
 .evo-tree-row .num { white-space: nowrap; }
+.evo-rgb { display: grid; gap: 4px; }
+.evo-rgb label { display: grid; grid-template-columns: 44px 1fr 86px; gap: 6px; align-items: center; font-size: 12px; }
+.evo-rgb output { font-family: var(--mono); font-size: 10.5px; color: var(--muted); text-align: right; }
+.evo-rgb .chan { font-weight: 600; }
+.evo-rgb .chan.r { color: #ff6b6b; }
+.evo-rgb .chan.g { color: #5bd17a; }
+.evo-rgb .chan.b { color: #6b9bff; }
+.evo-rgb button { padding: 1px 8px; font-size: 11px; }
+.evo-wheel[hidden], .evo-rgb[hidden] { display: none; }
+.evo-wheel canvas { display: block; width: 100%; max-width: 280px; aspect-ratio: 560 / 400; margin: 0 auto; color: var(--text); }
