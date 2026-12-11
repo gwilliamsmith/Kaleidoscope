@@ -282,8 +282,9 @@ export function terrainPreference(r: number): [gene: number, preferred: number][
 }
 
 /** Health multiplier for a genome on ground of richness r: exp(-strength x mean squared misfit). */
-export function terrainFit(genes: ArrayLike<number>, off: number, r: number, strength: number): number {
-  const prefs = terrainPreference(r);
+export function terrainFit(genes: ArrayLike<number>, off: number, r: number, strength: number, eats = false): number {
+  // With the food economy, appetite meets the ground by eating, so it leaves the fit score.
+  const prefs = eats ? terrainPreference(r).filter(([g]) => g !== G.appetite) : terrainPreference(r);
   let sum = 0;
   for (const [g, p] of prefs) {
     const d = normGene(g, genes[off + g]) - p;

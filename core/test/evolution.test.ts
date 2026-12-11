@@ -154,6 +154,39 @@ describe('Evolution mode', () => {
     }
   });
 
+  it('runs a food economy: nodes regrow toward terrain caps, lines eat, food survives snapshots', () => {
+    const sim = run(make(), 200);
+    const f = sim.evoFoodAt(30, 30);
+    expect(f).not.toBeNull();
+    let total = 0;
+    for (let r = 0; r < 61; r++) for (let c = 0; c < 61; c++) total += sim.evoFoodAt(r, c)!;
+    expect(total).toBeGreaterThan(0);
+    expect(total).toBeLessThan(61 * 61 * sim.evoFoodTop);
+    const b = Simulation.fromSnapshot(JSON.parse(JSON.stringify(sim.snapshot())));
+    run(sim, 100);
+    run(b, 100);
+    expect(b.canonical()).toBe(sim.canonical());
+    expect(b.evoFoodAt(30, 30)).toBe(sim.evoFoodAt(30, 30));
+  });
+
+  it('starves lines on bare ground and lets fed lines live longer', () => {
+    const life = (foodAbundance: number) => {
+      const sim = lone({ branch: 0, lifespan: 400 }, { foodAbundance, upkeep: 5, ageing: 1, senescence: 0 });
+      for (let i = 0; i < 2000; i++) {
+        sim.step();
+        if (![...sim.lines()].some((l) => !l.edge)) return i;
+      }
+      return Infinity;
+    };
+    expect(life(0.1)).toBeLessThan(life(5));
+  });
+
+  it('needs food at the tip to have children', () => {
+    const sim = lone({ branch: 3, symmetry: 0 }, { childFood: 30, foodAbundance: 0.1 });
+    for (let i = 0; i < 30; i++) sim.step();
+    expect([...sim.lines()].filter((l) => !l.edge).length).toBe(1);
+  });
+
   it('makes a terrain map on demand and keeps it through snapshots', () => {
     const sim = make();
     expect(sim.terrainAt(10, 10)).toBeNull();
@@ -169,7 +202,7 @@ describe('Evolution mode', () => {
   });
 
   it('runs with every niche option off', () => {
-    const sim = run(make({ terrainStrength: 0, seekRange: 'off', crowdingCosts: false, bodyGenes: false, fightCost: 0 }), 200);
+    const sim = run(make({ terrainStrength: 0, food: false, seekRange: 'off', crowdingCosts: false, bodyGenes: false, fightCost: 0 }), 200);
     expect(sim.terrainAt(0, 0)).toBeNull();
     expect([...sim.lines()].filter((l) => !l.edge).length).toBeGreaterThan(50);
   });

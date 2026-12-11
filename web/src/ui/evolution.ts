@@ -7,7 +7,7 @@ import type { App } from '../app';
 import { savePrefs, loadPrefs } from '../prefs';
 import { GENES, HUE_WHEEL, genomeColor, hsl, type SeekRange } from '../sim';
 import { setLineLens, displayColor } from '../render/palette';
-import { LENSES, familyColor, fitRange, fitRgb, rgb, setTerrainSource, setFamilySource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
+import { LENSES, familyColor, fitRange, fitRgb, rgb, setTerrainSource, setFamilySource, setFoodSource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
 import { hexColor } from '../stats';
 
 const REFRESH_MS = 300;
@@ -30,6 +30,7 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
   for (const l of LENSES) lensSel.add(new Option(l.label, l.key));
   setTerrainSource((r, c) => app.sim.terrainAt(r, c));
   setFamilySource((f) => app.sim.familyColor(f));
+  setFoodSource((r, c) => app.sim.evoFoodAt(r, c), () => app.sim.evoFoodTop);
   const rgbBox = $('evo-rgb');
   const wheel = $('evo-wheel');
   const rgbSelects = [...rgbBox.querySelectorAll('select')];
@@ -99,6 +100,29 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
   const free = $<HTMLInputElement>('evo-free');
   const ageing = $<HTMLInputElement>('evo-ageing');
   const ageingOut = $<HTMLOutputElement>('evo-ageing-out');
+  const food = $<HTMLInputElement>('evo-food');
+  const abund = $<HTMLInputElement>('evo-abund');
+  const abundOut = $<HTMLOutputElement>('evo-abund-out');
+  const upkeep = $<HTMLInputElement>('evo-upkeep');
+  const upkeepOut = $<HTMLOutputElement>('evo-upkeep-out');
+  const childFood = $<HTMLInputElement>('evo-childfood');
+  const childFoodOut = $<HTMLOutputElement>('evo-childfood-out');
+  food.addEventListener('change', () => {
+    app.setSettings({ food: food.checked });
+    saveSettings();
+  });
+  abund.addEventListener('input', () => {
+    app.setSettings({ foodAbundance: Number(abund.value) / 4 });
+    saveSettings();
+  });
+  upkeep.addEventListener('input', () => {
+    app.setSettings({ upkeep: Number(upkeep.value) / 4 });
+    saveSettings();
+  });
+  childFood.addEventListener('input', () => {
+    app.setSettings({ childFood: Number(childFood.value) });
+    saveSettings();
+  });
   const sen = $<HTMLInputElement>('evo-sen');
   const senOut = $<HTMLOutputElement>('evo-sen-out');
   sen.addEventListener('input', () => {
@@ -179,6 +203,8 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
   let lastSim = app.sim;
   let last = 0;
   let lastStep = -1;
+  let lastFoodPaint = 0;
+  let foodPaintStep = -1;
 
   const refresh = () => {
     const s = app.sim.settings;
@@ -198,6 +224,15 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     free.checked = s.freeGrowth;
     ageing.value = String(Math.round(s.ageing * 2));
     ageingOut.textContent = s.ageing > 1 ? `${s.ageing}×` : 'Off';
+    food.checked = s.food;
+    abund.value = String(Math.round(s.foodAbundance * 4));
+    abundOut.textContent = `${s.foodAbundance.toFixed(2)}×`;
+    upkeep.value = String(Math.round(s.upkeep * 4));
+    upkeepOut.textContent = s.upkeep > 0 ? s.upkeep.toFixed(2) : 'Free';
+    childFood.value = String(Math.round(s.childFood));
+    childFoodOut.textContent = s.childFood > 0 ? String(Math.round(s.childFood)) : 'Free';
+    abund.disabled = upkeep.disabled = childFood.disabled = !s.food;
+    repro.disabled = s.food;
     sen.value = String(Math.round(s.senescence * 4));
     senOut.textContent = s.senescence > 0 ? `${s.senescence.toFixed(2)}×` : 'Off';
     litter.value = String(Math.round(s.litterExponent * 20));
@@ -215,6 +250,12 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
       lastSim = app.sim;
       samples = [];
       lastStep = -1;
+    }
+    if (lensSel.value === 'food' && evolving && performance.now() - lastFoodPaint > 1000 && app.sim.stepCount !== foodPaintStep) {
+      lastFoodPaint = performance.now();
+      foodPaintStep = app.sim.stepCount;
+      app.renderer.attach(app.sim);
+      app.renderer.invalidateView();
     }
     if (!card.open || !evolving) return;
     const now = performance.now();

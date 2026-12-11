@@ -95,6 +95,20 @@ export interface SimSettings {
   litterExponent: number;
   /** Evolution mode: bushy lines lose health in crowded spots and very mutable lines have weaker children. Default true. */
   crowdingCosts: boolean;
+  /**
+   * Evolution mode food economy. Every node regrows food toward a cap set by the terrain;
+   * every line eats an upkeep each step and loses health for food it can't find; children
+   * cost food from the parent's tip (instead of the parent's health); appetite sets how much
+   * a line eats and banks as health; hungry lines steer toward food; dying lines leave a
+   * little food behind. Separate from Consume, which keeps the Java rules. Default true.
+   */
+  food: boolean;
+  /** Evolution food: multiplies every node's food cap and regrowth. Default 1. */
+  foodAbundance: number;
+  /** Evolution food: base food a line eats per step (scaled by thickness and appetite). Default 1. */
+  upkeep: number;
+  /** Evolution food: food a tip pays for one child (litters follow the litter cost curve). Default 3. */
+  childFood: number;
 }
 
 export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
@@ -122,6 +136,10 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   senescence: 1,
   litterExponent: 0.6,
   crowdingCosts: true,
+  food: true,
+  foodAbundance: 1,
+  upkeep: 1,
+  childFood: 3,
 });
 
 export interface SimConfig {
@@ -215,6 +233,8 @@ export interface SimSnapshot {
   matureAt?: (number | null)[];
   /** Evolution: decay tick each half dies at (null for edges), same order as `halves`. */
   dieAt?: (number | null)[];
+  /** Evolution food per node (the food economy's own store; `food` keeps the Java values). */
+  pantry?: number[];
   /** Evolution: each half's ageing rate and speed-up, as pairs [k, c] in `halves` order. */
   ageRates?: number[];
   /** Seed of the Evolution terrain map, once one was made. */

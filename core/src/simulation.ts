@@ -49,6 +49,19 @@ const GC = GENE_COUNT;
  */
 const PEAK_FERTILITY = 1.5;
 const FERTILITY_SCALING = 0.7;
+/** Evolution food: share of its start health a line banks per food eaten beyond its upkeep. */
+const FOOD_HEALTH = 0.01;
+/** Evolution food: share of its start health a line loses per food of upkeep it can't find. */
+const STARVE_DAMAGE = 0.03;
+/** Evolution food: extra food per step a line with appetite 1 can eat and bank. */
+const APPETITE_INTAKE = 2;
+/** Evolution food: hungry lines weigh a candidate node by exp(FORAGE_GAIN x appetite x food share). */
+const FORAGE_GAIN = 2;
+/** Evolution food: a dying line returns this share of its start health (capped at 300) to its nodes, as food at 3 health per food. */
+const RECYCLE_SHARE = 0.1;
+/** Evolution food: node food cap and regrowth per step on barren (r=0) and rich (r=1) ground, before abundance. */
+const FOOD_CAP = [1, 20] as const;
+const FOOD_REGROW = [0.02, 2] as const;
 /** Evolution: with senescence 1, a line's ageing drain grows by its base rate every this many steps of age. */
 const SENESCENCE_SPAN = 50;
 /** Evolution: fertility of lines well past maturity, as a share of their peak. */
@@ -122,10 +135,13 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   out.reproductionCost = num(out.reproductionCost, 0, 2, DEFAULT_SETTINGS.reproductionCost);
   out.bodyGenes = out.bodyGenes === undefined ? DEFAULT_SETTINGS.bodyGenes : Boolean(out.bodyGenes);
   out.terrainStrength = num(out.terrainStrength, 0, 10, DEFAULT_SETTINGS.terrainStrength);
-  for (const k of ['crowdingCosts', 'freeGrowth'] as const) out[k] = out[k] === undefined ? DEFAULT_SETTINGS[k] : Boolean(out[k]);
+  for (const k of ['crowdingCosts', 'freeGrowth', 'food'] as const) out[k] = out[k] === undefined ? DEFAULT_SETTINGS[k] : Boolean(out[k]);
   if (!['off', 'node', 'near', 'wide'].includes(out.seekRange)) out.seekRange = DEFAULT_SETTINGS.seekRange;
   out.ageing = num(out.ageing, 1, 4, DEFAULT_SETTINGS.ageing);
   out.senescence = num(out.senescence, 0, 4, DEFAULT_SETTINGS.senescence);
+  out.foodAbundance = num(out.foodAbundance, 0.1, 5, DEFAULT_SETTINGS.foodAbundance);
+  out.upkeep = num(out.upkeep, 0, 5, DEFAULT_SETTINGS.upkeep);
+  out.childFood = num(out.childFood, 0, 30, DEFAULT_SETTINGS.childFood);
   out.litterExponent = num(out.litterExponent, 0.2, 1, DEFAULT_SETTINGS.litterExponent);
   delete (out as { seek?: unknown }).seek;
   return out;
@@ -190,6 +206,8 @@ export class Simulation {
   private families = new Map<number, FamilyRecord>();
   /** Evolution terrain (richness 0..1 per node), made on the first Evolution reproduction. */
   private terrainMap: Float32Array | null = null;
+  /** Evolution food per node (null until the food economy first runs). */
+  private pantry: Float32Array | null = null;
   private terrainSeed: number | null = null;
   /** Scratch genome for a child being made. */
   private readonly childGenes = new Float32Array(GC);
@@ -405,6 +423,7 @@ export class Simulation {
           break;
       }
     }
+    if (mode === 'evolution' && this._settings.food) this.feed();
     if (this._settings.trim) this.decayConnections();
     if (this._settings.consume || mode === 'growth') this.eat();
   }
@@ -517,6 +536,9 @@ export class Simulation {
     const family = this.family[p];
     const turnPref = genes[pg + G.turn];
     const seek = this._settings.seekRange === 'off' ? 0 : genes[pg + G.seek];
+    const pantry = this._settings.food ? this.foodStore() : null;
+    const forage = pantry ? FORAGE_GAIN * genes[pg + G.appetite] : 0;
+    const foodTop = FOOD_CAP[1] * this._settings.foodAbundance;
     const free = this._settings.freeGrowth;
     const hLen = Math.hypot(x, y);
 
@@ -536,6 +558,7 @@ export class Simulation {
         const dt = (turn - turnPref) / 45;
         let w = Math.exp(-dt * dt);
         if (seek !== 0) w *= Math.exp(SEEK_GAIN * seek * this.enemyShare(t, family));
+        if (forage > 0) w *= Math.exp(forage * (pantry![t] / foodTop));
         if (this.deg[t] === 0) w *= EMPTY_PREFERENCE;
         else if (this.holdsFamily(t, family)) w *= OWN_FAMILY_PENALTY;
         cand.push({ t, dr, dc, w, turn });
@@ -574,17 +597,24 @@ export class Simulation {
       }
     }
 
-    // Appetite: eat from this node when branching (only when Consume is on).
+    const a = this._settings.litterExponent;
+    const food = this._settings.food ? this.foodStore() : null;
+    // Without the food economy: appetite eats from this node when branching (only when Consume is on).
     let bite = 0;
-    const appetite = this._settings.consume ? genes[pg + G.appetite] : 0;
+    const appetite = !food && this._settings.consume ? genes[pg + G.appetite] : 0;
     if (appetite > 0) {
       bite = Math.min(this.food[node], Math.round(appetite * 10));
       this.food[node] -= bite;
     }
-    const a = this._settings.litterExponent;
     for (let k = 0; k < chosen.length; k++) {
       // The k-th child's share of the litter price n^a: each extra child costs less.
       const marginal = Math.pow(k + 1, a) - Math.pow(k, a);
+      if (food) {
+        // Food economy: the tip's node pays for each child; a child it can't afford is unborn.
+        const price = this._settings.childFood * marginal;
+        if (food[node] < price) break;
+        food[node] -= price;
+      }
       this.makeChild(node, p, chosen[k], family, bite, appetite, marginal);
     }
   }
@@ -609,7 +639,7 @@ export class Simulation {
 
     // Reproduction cost: the parent line pays part of the child's health up front, and
     // can't have a child it can't afford. Paid even if the child then loses a fight.
-    const rc = this._settings.reproductionCost;
+    const rc = this._settings.food ? 0 : this._settings.reproductionCost;
     if (rc > 0) {
       const price = Math.max(1, Math.round(rc * health * priceShare));
       if (this.healthOf(node, p) - price < 1) return;
@@ -740,6 +770,94 @@ export class Simulation {
     return this.terrainMap;
   }
 
+  /** Evolution food per node, filled to each node's cap the first time it's needed. */
+  private foodStore(): Float32Array {
+    if (!this.pantry) {
+      const terr = this.terrain();
+      this.pantry = new Float32Array(terr.length);
+      for (let i = 0; i < terr.length; i++) this.pantry[i] = this.foodCap(terr[i]);
+    }
+    return this.pantry;
+  }
+
+  private foodCap(r: number): number {
+    return this._settings.foodAbundance * (FOOD_CAP[0] + (FOOD_CAP[1] - FOOD_CAP[0]) * r);
+  }
+
+  /**
+   * Evolution food economy, once per step: nodes regrow toward their cap, then every line
+   * eats its upkeep (half from each end, the rest from whichever end has food) plus, with
+   * appetite, extra food it banks as health up to its start health. Upkeep it can't find
+   * costs STARVE_DAMAGE health per food. Lines are visited in alternating order each step
+   * so no corner of the grid always eats first.
+   */
+  private feed(): void {
+    const food = this.foodStore();
+    const terr = this.terrain();
+    const ab = this._settings.foodAbundance;
+    const n = food.length;
+    for (let i = 0; i < n; i++) {
+      const cap = this.foodCap(terr[i]);
+      if (food[i] < cap) food[i] = Math.min(cap, food[i] + ab * (FOOD_REGROW[0] + (FOOD_REGROW[1] - FOOD_REGROW[0]) * terr[i]));
+    }
+    const upkeep = this._settings.upkeep;
+    const body = this._settings.bodyGenes;
+    const { deg, flags, to, genes } = this;
+    const forward = (this._stepCount & 1) === 0;
+    for (let ii = 0; ii < n; ii++) {
+      const node = forward ? ii : n - 1 - ii;
+      for (let k = deg[node] - 1; k >= 0; k--) {
+        const s = node * MAX_DEGREE + k;
+        if (!(flags[s] & FLAG_PRIMARY) || flags[s] & FLAG_EDGE) continue;
+        const other = to[s];
+        const g = s * GC;
+        const appetite = genes[g + G.appetite];
+        const need = upkeep * (body ? genes[g + G.thickness] : 1) * (0.5 + appetite);
+        const want = need + APPETITE_INTAKE * appetite;
+        if (want <= 0) continue;
+        // Half from each end, then top up from whichever end still has food.
+        let a = Math.min(food[node], want / 2);
+        let b = Math.min(food[other], want / 2);
+        const short = want - a - b;
+        if (short > 0) {
+          const ea = Math.min(food[node] - a, short);
+          a += ea;
+          b += Math.min(food[other] - b, short - ea);
+        }
+        food[node] -= a;
+        food[other] -= b;
+        const eaten = a + b;
+        if (eaten < need) {
+          this.injure(node, s, Math.max(1, (need - eaten) * STARVE_DAMAGE * this.startHealth[s]));
+        } else if (eaten > need) {
+          const h = this.healthOf(node, s);
+          const gain = Math.min((eaten - need) * FOOD_HEALTH * this.startHealth[s], this.startHealth[s] - h);
+          if (gain >= 1) this.injure(node, s, -gain);
+        }
+      }
+    }
+  }
+
+  /** A line dies of age, hunger or wounds: with the food economy it leaves some food on its nodes. */
+  private disconnectDying(a: number, b: number, s: number): void {
+    if (this.pantry && this._settings.food && this._settings.mode === 'evolution') {
+      const back = (RECYCLE_SHARE * Math.min(this.startHealth[s], 300)) / 3 / 2;
+      this.pantry[a] += back;
+      this.pantry[b] += back;
+    }
+    this.disconnect(a, b);
+  }
+
+  /** Evolution food at a node, or null while the food economy hasn't run. */
+  evoFoodAt(row: number, col: number): number | null {
+    return this.pantry ? this.pantry[this.index(row, col)] : null;
+  }
+
+  /** Largest food cap any node can have at the current abundance (for scaling a food lens). */
+  get evoFoodTop(): number {
+    return FOOD_CAP[1] * this._settings.foodAbundance;
+  }
+
   /** Terrain richness (0 barren .. 1 rich) at a node, or null before Evolution made the map. */
   terrainAt(row: number, col: number): number | null {
     if (this.terrainSeed === null) return null;
@@ -748,7 +866,7 @@ export class Simulation {
 
   /** Take `damage` health from the line whose half `s` is at `node` (both halves). */
   private injure(node: number, s: number, damage: number): void {
-    if (damage <= 0 || this.isEdgeHalf(node, s)) return;
+    if (damage === 0 || this.isEdgeHalf(node, s)) return;
     const other = this.to[s];
     const k = this.findHalf(other, node);
     const h = this.healthOf(node, s) - damage;
@@ -771,7 +889,7 @@ export class Simulation {
     const armour = this._settings.bodyGenes ? 1 / Math.sqrt(child[G.thickness]) : 1;
     let niche = 1;
     const ts = this._settings.terrainStrength;
-    if (ts > 0) niche *= terrainFit(child, 0, this.terrain()[at], ts);
+    if (ts > 0) niche *= terrainFit(child, 0, this.terrain()[at], ts, this._settings.food);
     if (this._settings.crowdingCosts) {
       niche *= 1 - 0.6 * (child[G.branch] / 4) * this.crowding(at);
       niche *= 1 - 0.4 * child[G.mutability];
@@ -862,10 +980,13 @@ export class Simulation {
     this.deaths.delete(tick);
     const { lineId } = this;
     for (let i = 0; i < due.length; i += 3) {
-      const a = due[i];
-      const b = due[i + 1];
-      const k = this.findHalf(a, b);
-      if (k >= 0 && lineId[a * MAX_DEGREE + k] === due[i + 2]) this.disconnect(a, b);
+      const a: number = due[i];
+      const b: number = due[i + 1];
+      const k: number = this.findHalf(a, b);
+      if (k < 0) continue;
+      const s = a * MAX_DEGREE + k;
+      // Skip entries made stale by a line that was healed (it now dies later).
+      if (lineId[s] === due[i + 2] && Math.ceil(this.health[s]) <= tick) this.disconnectDying(a, b, s);
     }
   }
 
@@ -1507,6 +1628,7 @@ export class Simulation {
       genes: this.snapshotGenes(),
       families: [...this.families.values()].map((f) => ({ ...f, founder: [...f.founder] })),
       ...(this.terrainSeed !== null ? { terrainSeed: this.terrainSeed } : {}),
+      ...(this.pantry ? { pantry: Array.from(this.pantry) } : {}),
       ...(this._settings.mode === 'evolution' ? this.snapshotAges() : {}),
     };
   }
@@ -1559,6 +1681,7 @@ export class Simulation {
     const genes = Array.isArray(snap.genes) && snap.genes.length === snap.halves.length * GC ? snap.genes : null;
     for (const f of snap.families ?? []) sim.families.set(f.id, { ...f, founder: [...f.founder] });
     if (typeof snap.terrainSeed === 'number') sim.terrainSeed = snap.terrainSeed;
+    if (Array.isArray(snap.pantry) && snap.pantry.length === snap.rows * snap.cols) sim.pantry = Float32Array.from(snap.pantry);
     const ages = Array.isArray(snap.ages) && snap.ages.length === snap.halves.length ? snap.ages : null;
     const rates = Array.isArray(snap.ageRates) && snap.ageRates.length === snap.halves.length * 2 ? snap.ageRates : null;
     const ok = <T,>(a: T[] | undefined, len: number) => (Array.isArray(a) && a.length === len ? a : null);

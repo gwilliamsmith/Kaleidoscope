@@ -4,7 +4,7 @@
  */
 import { G, GENES, GENE_COUNT, denormGene, genomeColor, hsl, normGene, type FamilyRecord, type LineView } from './sim';
 
-export type LensKey = 'genome' | 'rgb' | 'family' | 'terrain' | (typeof GENES)[number]['key'];
+export type LensKey = 'genome' | 'rgb' | 'family' | 'terrain' | 'food' | (typeof GENES)[number]['key'];
 
 export interface Lens {
   key: LensKey;
@@ -63,6 +63,11 @@ export const LENSES: Lens[] = [
     const r = terrainSource?.(l.fromRow, l.fromCol);
     return r == null ? undefined : terrainColor(r);
   } },
+  { key: 'food', label: 'Food (empty → full, live)', color: (l) => {
+    const a = foodSource?.(l.fromRow, l.fromCol);
+    const b = foodSource?.(l.toRow, l.toCol);
+    return a == null || b == null ? undefined : foodColor((a + b) / 2 / foodTop());
+  } },
   ...GENES.map((g, i) => ({
     key: g.key,
     label: g.label,
@@ -72,6 +77,25 @@ export const LENSES: Lens[] = [
 ];
 
 let terrainSource: ((row: number, col: number) => number | null) | null = null;
+let foodSource: ((row: number, col: number) => number | null) | null = null;
+let foodTop = () => 20;
+
+/** Where the food lens reads node food (the current sim's food economy) and the largest cap. */
+export function setFoodSource(fn: ((row: number, col: number) => number | null) | null, top: () => number): void {
+  foodSource = fn;
+  foodTop = top;
+}
+
+/** Empty (dim red) to full (bright yellow). */
+export function foodColor(t: number): number {
+  const a = [0x5a, 0x1e, 0x24];
+  const m = [0xd0, 0x6a, 0x2c];
+  const b = [0xf6, 0xe0, 0x5e];
+  const f0 = Math.max(0, Math.min(1, t));
+  const [p, q, f] = f0 < 0.5 ? [a, m, f0 * 2] : [m, b, (f0 - 0.5) * 2];
+  const ch = (k: number) => Math.round(p[k] * (1 - f) + q[k] * f);
+  return (ch(0) << 16) | (ch(1) << 8) | ch(2);
+}
 
 /** Where the terrain lens reads ground richness (the current sim). */
 export function setTerrainSource(fn: ((row: number, col: number) => number | null) | null): void {
