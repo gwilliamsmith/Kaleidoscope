@@ -372,7 +372,7 @@ export function mountControls(
     curves.checked = app.sim.settings.curves;
     const pct = app.sim.settings.mutationRate / 200;
     mutationRate.value = String(nearestStep(pct));
-    mutationRateOut.textContent = `${formatPct(pct)}${app.sim.mode === 'mutation' ? '' : ' (Mutation mode only)'}`;
+    mutationRateOut.textContent = `${formatPct(pct)}${app.sim.mode === 'mutation' || app.sim.mode === 'evolution' ? '' : ' (Mutation and Evolve modes)'}`;
     depthInterval.value = String(app.sim.settings.depthColorInterval);
     if (brushCycle.checked && app.cycleBase === 0) queueMicrotask(syncCycle);
     cyclesWrap.hidden = app.cycleBase <= 0;

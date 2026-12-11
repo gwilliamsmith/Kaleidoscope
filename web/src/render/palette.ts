@@ -1,3 +1,4 @@
+import type { LineView } from '../sim';
 /**
  * Display colours for lines. The sim's colours stay untouched (saves, golden
  * tests); this only changes what is drawn. On the dark canvas, near-black
@@ -24,4 +25,21 @@ export function displayColor(color: number): number {
   // Near-black: flip to a soft white, keeping any slight tint.
   if (Math.max(r, g, b) < 72) return ((232 - r) << 16) | ((234 - g) << 8) | (240 - b);
   return c;
+}
+
+/**
+ * Colour lens: what a line's colour shows. Display only, like the dark canvas:
+ * the sim keeps its own colours. null shows each line's own colour (in
+ * Evolution mode, its genome colour). Edge lines always keep their colour.
+ */
+let lens: ((l: LineView) => number | undefined) | null = null;
+
+export function setLineLens(fn: ((l: LineView) => number | undefined) | null): void {
+  lens = fn;
+}
+
+/** 0xRRGGBB a line should be drawn in, before displayColor. */
+export function lineColor(l: LineView): number {
+  if (!lens || l.edge) return l.color;
+  return lens(l) ?? l.color;
 }

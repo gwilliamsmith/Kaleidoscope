@@ -1,0 +1,192 @@
+/**
+ * Evolution card: colour lens, speciation threshold, mutation size, fights,
+ * and live population charts (gene averages over time, family tree).
+ * Population stats are only computed while the card is open.
+ */
+import type { App } from '../app';
+import { savePrefs, loadPrefs } from '../prefs';
+import { GENES, genomeColor } from '../sim';
+import { setLineLens, displayColor } from '../render/palette';
+import { LENSES, familyColor, fitRange, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
+import { hexColor } from '../stats';
+
+const REFRESH_MS = 300;
+const MAX_SAMPLES = 300;
+
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const shown = (c: number) => hexColor(displayColor(c));
+
+export function mountEvolution(app: App, card: HTMLDetailsElement): void {
+  const lensSel = $<HTMLSelectElement>('evo-lens');
+  const legend = $('evo-legend');
+  const threshold = $<HTMLInputElement>('evo-threshold');
+  const thresholdOut = $<HTMLOutputElement>('evo-threshold-out');
+  const size = $<HTMLInputElement>('evo-size');
+  const sizeOut = $<HTMLOutputElement>('evo-size-out');
+  const fights = $<HTMLInputElement>('evo-fights');
+  const modeHint = $('evo-mode-hint');
+  const pop = $('evo-pop');
+
+  for (const l of LENSES) lensSel.add(new Option(l.label, l.key));
+  const setLens = (key: LensKey) => {
+    const lens = LENSES.find((l) => l.key === key) ?? LENSES[0];
+    lensSel.value = lens.key;
+    setLineLens(lens.color);
+    legend.hidden = lens.gene === undefined;
+    if (lens.gene !== undefined) {
+      const [lo, hi] = fitRange(app.sim.lines(), lens.gene);
+      $('evo-legend-lo').textContent = fmt(lo);
+      $('evo-legend-hi').textContent = fmt(hi);
+    }
+    app.renderer.attach(app.sim);
+    app.renderer.invalidateView();
+  };
+  setLens((loadPrefs().evoLens as LensKey | undefined) ?? 'genome');
+  $('evo-rescale').addEventListener('click', () => setLens(lensSel.value as LensKey));
+  lensSel.addEventListener('change', () => {
+    setLens(lensSel.value as LensKey);
+    savePrefs({ evoLens: lensSel.value });
+  });
+
+  const saveSettings = () => savePrefs({ settings: app.config.settings });
+  threshold.addEventListener('input', () => {
+    app.setSettings({ speciationThreshold: Number(threshold.value) / 100 });
+    saveSettings();
+  });
+  size.addEventListener('input', () => {
+    app.setSettings({ mutationSize: Number(size.value) / 4 });
+    saveSettings();
+  });
+  fights.addEventListener('change', () => {
+    app.setSettings({ fights: fights.checked });
+    saveSettings();
+  });
+
+  pop.innerHTML = `
+    <div class="evo-section">Gene averages over time <small>(band = spread; click to colour by it)</small></div>
+    <div class="evo-genes" id="evo-genes"></div>
+    <div class="evo-section">Families <small id="evo-fam-summary"></small></div>
+    <div class="evo-tree" id="evo-tree"></div>`;
+  const genesBox = $('evo-genes');
+  const tree = $('evo-tree');
+  const famSummary = $('evo-fam-summary');
+  const geneRows = GENES.map((g, i) => {
+    const row = document.createElement('div');
+    row.className = 'evo-gene';
+    row.title = g.description;
+    row.innerHTML = `<span class="evo-gene-name">${g.label}</span><canvas width="240" height="36"></canvas><output></output>`;
+    row.addEventListener('click', () => {
+      setLens(g.key);
+      savePrefs({ evoLens: g.key });
+    });
+    genesBox.append(row);
+    return { canvas: row.querySelector('canvas')!, out: row.querySelector('output')!, i };
+  });
+
+  let samples: GeneSample[] = [];
+  let lastSim = app.sim;
+  let last = 0;
+  let lastStep = -1;
+
+  const refresh = () => {
+    const s = app.sim.settings;
+    const evolving = app.sim.mode === 'evolution';
+    modeHint.hidden = evolving;
+    card.classList.toggle('inactive', !evolving);
+    threshold.value = String(Math.round(s.speciationThreshold * 100));
+    thresholdOut.textContent = s.speciationThreshold > 0 ? s.speciationThreshold.toFixed(2) : 'Off';
+    size.value = String(Math.round(s.mutationSize * 4));
+    sizeOut.textContent = `${s.mutationSize.toFixed(2)}×`;
+    fights.checked = s.fights;
+
+    if (app.sim !== lastSim) {
+      lastSim = app.sim;
+      samples = [];
+      lastStep = -1;
+    }
+    if (!card.open || !evolving) return;
+    const now = performance.now();
+    const step = app.sim.stepCount;
+    if (step === lastStep || (now - last < REFRESH_MS && app.isRunning())) return;
+    last = now;
+    lastStep = step;
+    const p = populationStats(app.sim.lines(), step);
+    if (p.lines) {
+      if (samples.length && samples[samples.length - 1].step > step) samples = [];
+      samples.push(p.sample);
+      if (samples.length > MAX_SAMPLES) samples.splice(0, samples.length - MAX_SAMPLES);
+    }
+    for (const r of geneRows) {
+      drawSpark(r.canvas, samples, r.i);
+      r.out.textContent = p.lines ? fmt(p.mean[r.i]) : '–';
+    }
+    const fams = app.sim.familyTree();
+    const alive = p.familySizes.size;
+    famSummary.textContent = `${alive} alive, ${Math.max(fams.length, alive)} ever`;
+    const rows = familyTreeRows(fams, p.familySizes, 30);
+    tree.replaceChildren(
+      ...rows.map((r) => {
+        const d = document.createElement('div');
+        d.className = 'evo-tree-row' + (r.alive ? '' : ' extinct');
+        d.style.paddingLeft = `${Math.min(r.depth, 12) * 10}px`;
+        const founder = genomeColor(r.family.founder);
+        d.innerHTML = `<span class="swatch sm" style="background:${shown(founder)}" title="Founder genome colour"></span><span class="swatch sm" style="background:${shown(familyColor(r.family.id))}" title="Family colour"></span>
+          <span>#${r.family.id}</span><small>${r.family.parent >= 0 ? `from #${r.family.parent} · step ${r.family.born.toLocaleString()}` : 'seed / drawn'}</small><span class="num">${r.alive ? r.alive.toLocaleString() : 'extinct'}</span>`;
+        d.title = GENES.map((g, i) => `${g.label}: ${fmt(r.family.founder[i])}`).join('\n');
+        return d;
+      }),
+    );
+    if (!rows.length) tree.innerHTML = '<p class="hint subtle">No living families yet.</p>';
+  };
+  app.onChange(refresh);
+  card.addEventListener('toggle', () => {
+    lastStep = -1;
+    refresh();
+  });
+  refresh();
+}
+
+function drawSpark(c: HTMLCanvasElement, samples: GeneSample[], gene: number): void {
+  const g = c.getContext('2d');
+  if (!g) return;
+  const w = c.width;
+  const h = c.height;
+  g.clearRect(0, 0, w, h);
+  if (!samples.length) return;
+  const x = (k: number) => (samples.length === 1 ? w - 1 : (k / (samples.length - 1)) * (w - 1));
+  // Fit the chart to the data (at least 0.1 of the gene's range tall), so drifts show.
+  let lo = 1;
+  let hi = 0;
+  for (const s of samples) {
+    lo = Math.min(lo, s.mean[gene] - s.sd[gene]);
+    hi = Math.max(hi, s.mean[gene] + s.sd[gene]);
+  }
+  lo = Math.max(0, lo);
+  hi = Math.min(1, hi);
+  if (hi - lo < 0.1) {
+    const mid = (lo + hi) / 2;
+    lo = mid - 0.05;
+    hi = mid + 0.05;
+  }
+  const y = (v: number) => h - 2 - ((v - lo) / (hi - lo)) * (h - 4);
+  const latest = samples[samples.length - 1].mean[gene];
+  const col = hexColor(gradient(latest));
+  g.fillStyle = col + '40';
+  g.beginPath();
+  samples.forEach((s, k) => g.lineTo(x(k), y(s.mean[gene] + s.sd[gene])));
+  for (let k = samples.length - 1; k >= 0; k--) g.lineTo(x(k), y(samples[k].mean[gene] - samples[k].sd[gene]));
+  g.fill();
+  g.strokeStyle = col;
+  g.lineWidth = 2;
+  g.beginPath();
+  samples.forEach((s, k) => g.lineTo(x(k), y(s.mean[gene])));
+  g.stroke();
+}
+
+function fmt(v: number): string {
+  const a = Math.abs(v);
+  if (a >= 100) return Math.round(v).toLocaleString();
+  if (a >= 10) return v.toFixed(1);
+  return v.toFixed(2);
+}
+

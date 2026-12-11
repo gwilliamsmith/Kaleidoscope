@@ -1,7 +1,9 @@
-export type GrowthMode = 'regular' | 'mutation' | 'depth' | 'growth';
+import type { FamilyRecord } from './genome.js';
 
-/** Java GrowthMode ordinal order, used by Graph.setMode(int). */
-export const GROWTH_MODES: readonly GrowthMode[] = ['regular', 'mutation', 'depth', 'growth'];
+export type GrowthMode = 'regular' | 'mutation' | 'depth' | 'growth' | 'evolution';
+
+/** Java GrowthMode ordinal order, used by Graph.setMode(int). 'evolution' is new (not in Java). */
+export const GROWTH_MODES: readonly GrowthMode[] = ['regular', 'mutation', 'depth', 'growth', 'evolution'];
 
 export type SeedCount = 1 | 2 | 4 | 8;
 
@@ -28,6 +30,15 @@ export interface SimSettings {
    * line with a mutation chance was placed by hand. Default 0 (Java behaviour).
    */
   mutationRate: number;
+  /**
+   * Evolution mode: genome distance (0..1, see genomeDistance) from a family's founder
+   * at which a mutated child starts a new family. 0 turns speciation off. Default 0.15.
+   */
+  speciationThreshold: number;
+  /** Evolution mode: how far one mutation moves a gene, as a multiple of MUTATION_SIGMA. Default 1. */
+  mutationSize: number;
+  /** Evolution mode: aggressive children can fight their way into another family's node. Default true. */
+  fights: boolean;
 }
 
 export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
@@ -40,6 +51,9 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   depthColorInterval: 1,
   seedCounts: [1, 2, 4, 8] as SeedCount[],
   mutationRate: 0,
+  speciationThreshold: 0.15,
+  mutationSize: 1,
+  fights: true,
 });
 
 export interface SimConfig {
@@ -60,6 +74,8 @@ export interface LineInfo {
   edge?: boolean;
   family?: number;
   depthColorIndex?: number;
+  /** Evolution genome (GENES order). Missing: the default genome. */
+  genes?: ArrayLike<number>;
 }
 
 /** One undirected line. The reverse ("redundant") half is not listed. */
@@ -77,6 +93,10 @@ export interface LineView {
   edge: boolean;
   curveDirection: number;
   curveSeverity: number;
+  /** Evolution mode only: the line's genome, in GENES order. */
+  genes?: number[];
+  /** Evolution mode only: drawn width multiplier (the thickness gene). */
+  thickness?: number;
 }
 
 export interface StepDiff {
@@ -115,4 +135,8 @@ export interface SimSnapshot {
   food: number[];
   regenRate: number[];
   halves: HalfTuple[];
+  /** Genomes, GENE_COUNT numbers per entry of `halves`, same order. Missing in older saves. */
+  genes?: number[];
+  /** Evolution family tree. Missing in older saves. */
+  families?: FamilyRecord[];
 }

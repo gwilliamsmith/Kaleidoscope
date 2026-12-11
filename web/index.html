@@ -32,6 +32,7 @@
               <button type="button" role="radio" data-value="mutation" title="Mutation">Mutation</button>
               <button type="button" role="radio" data-value="depth" title="Depth based">Depth</button>
               <button type="button" role="radio" data-value="growth" title="Growth">Growth</button>
+              <button type="button" role="radio" data-value="evolution" title="Evolution: genes, speciation and fights (new, not in the Java app)">Evolve</button>
             </div>
           </div>
         </section>
@@ -126,6 +127,29 @@
                 <option value="255">255 (fastest)</option>
               </select>
             </label>
+          </div>
+        </details>
+
+        <details class="card" id="evo-card">
+          <summary>Evolution</summary>
+          <div class="body">
+            <p class="hint" id="evo-mode-hint">Switch Growth mode to <b>Evolve</b> to use these.</p>
+            <label class="field">
+              <span title="What line colours show. Display only: switch any time.">Colour by</span>
+              <select id="evo-lens"></select>
+            </label>
+            <div class="evo-legend" id="evo-legend" hidden><span id="evo-legend-lo"></span><span class="evo-grad"></span><span id="evo-legend-hi"></span><button type="button" id="evo-rescale" title="Fit the colours to the lines on the grid now">Refit</button></div>
+            <label class="field">
+              <span class="label-row" title="How far a child's genes must drift from its family's founder before it starts a new family. Off: families never split.">Speciation threshold <output id="evo-threshold-out"></output></span>
+              <input id="evo-threshold" type="range" min="0" max="50" step="1" />
+            </label>
+            <label class="field">
+              <span class="label-row" title="How far one mutation moves a gene">Mutation size <output id="evo-size-out"></output></span>
+              <input id="evo-size" type="range" min="1" max="20" step="1" />
+            </label>
+            <label class="switch"><input id="evo-fights" type="checkbox" /><span>Fights</span><small>Aggressive lines can break into other families</small></label>
+            <p class="hint subtle">Seeds start with the Mutation rate (Rules) as their mutability, then it evolves. Appetite only matters with Consume on.</p>
+            <div id="evo-pop"></div>
           </div>
         </details>
 

@@ -15,6 +15,8 @@ export interface Prefs {
   showNodes?: boolean;
   exportScale?: number;
   brush?: Record<string, string | boolean>;
+  /** Evolution card colour lens. */
+  evoLens?: string;
 }
 
 const KEY = 'kaleidoscope.prefs';

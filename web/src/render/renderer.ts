@@ -18,7 +18,7 @@
  * too unless very many lines are in view. Add `?renderer=2d` to the URL to force the fallback, or
  * `?renderer=webgl` to use WebGL even on a software (CPU) GPU.
  */
-import { displayColor, setDarkCanvas } from './palette';
+import { displayColor, lineColor, setDarkCanvas } from './palette';
 import type { LineView, Simulation, StepDiff } from '../sim';
 import { GlLines } from './glLines';
 import { curveControl, isCurved } from './curves';
@@ -642,7 +642,8 @@ export class Renderer {
     // exactly like a full redraw.
     for (const l of lines) {
       if (this.hidden(l)) continue;
-      g.strokeStyle = hex(l.color);
+      g.strokeStyle = hex(lineColor(l));
+      g.lineWidth = width * (l.thickness ?? 1);
       g.beginPath();
       g.moveTo(l.fromCol * p + half, l.fromRow * p + half);
       const c = curveControl(l);

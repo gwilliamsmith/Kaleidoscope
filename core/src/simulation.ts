@@ -24,6 +24,18 @@ import {
   type SimSnapshot,
   type StepDiff,
 } from './types.js';
+import {
+  G,
+  GENE_COUNT,
+  clampGene,
+  defaultGenome,
+  genomeColor,
+  genomeDistance,
+  mutateGenome,
+  type FamilyRecord,
+} from './genome.js';
+
+const GC = GENE_COUNT;
 
 const MAX_DEGREE = 8;
 export const MUTATION_DIVISOR = 20000;
@@ -44,6 +56,9 @@ interface Gti {
   edge: boolean;
   family: number;
   depthColorIndex: number;
+  /** Genome to copy (GENE_COUNT values at goff), or null for the default genome. */
+  gsrc: Float32Array | null;
+  goff: number;
 }
 
 function toGti(info: LineInfo): Gti {
@@ -55,6 +70,8 @@ function toGti(info: LineInfo): Gti {
     edge: info.edge ?? false,
     family: info.family ?? 0,
     depthColorIndex: info.depthColorIndex ?? 0,
+    gsrc: info.genes ? Float32Array.from({ length: GC }, (_, i) => clampGene(i, Number(info.genes![i]))) : null,
+    goff: 0,
   };
 }
 
@@ -65,6 +82,13 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   }
   const rate = Number(out.mutationRate);
   out.mutationRate = Number.isFinite(rate) ? Math.max(0, Math.min(MUTATION_DIVISOR, Math.round(rate))) : 0;
+  const num = (v: unknown, lo: number, hi: number, d: number) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d;
+  };
+  out.speciationThreshold = num(out.speciationThreshold, 0, 1, DEFAULT_SETTINGS.speciationThreshold);
+  out.mutationSize = num(out.mutationSize, 0, 5, DEFAULT_SETTINGS.mutationSize);
+  out.fights = out.fights === undefined ? DEFAULT_SETTINGS.fights : Boolean(out.fights);
   return out;
 }
 
@@ -113,6 +137,15 @@ export class Simulation {
   private readonly curveDir: Int8Array;
   private readonly curveSev: Float64Array;
   private readonly lineId: Int32Array;
+  /** Genome per half: GENE_COUNT floats at s * GENE_COUNT. */
+  private readonly genes: Float32Array;
+
+  /** Evolution family tree, by family id. */
+  private families = new Map<number, FamilyRecord>();
+  /** Scratch genome for a child being made. */
+  private readonly childGenes = new Float32Array(GC);
+  private defaultGenes: Float32Array | null = null;
+  private defaultGenesKey = '';
 
   private diff: StepDiff | null = null;
 
@@ -161,6 +194,7 @@ export class Simulation {
     this.curveDir = new Int8Array(h);
     this.curveSev = new Float64Array(h);
     this.lineId = new Int32Array(h);
+    this.genes = new Float32Array(h * GC);
   }
 
   /**
@@ -214,7 +248,10 @@ export class Simulation {
     for (let node = 0; node < n; node++) {
       for (let k = 0; k < this.deg[node]; k++) {
         const s = node * MAX_DEGREE + k;
-        if (!(this.flags[s] & FLAG_EDGE)) this.mutatePct[s] = r;
+        if (!(this.flags[s] & FLAG_EDGE)) {
+          this.mutatePct[s] = r;
+          this.genes[s * GC + G.mutability] = clampGene(G.mutability, r / MUTATION_DIVISOR);
+        }
       }
     }
   }
@@ -300,6 +337,9 @@ export class Simulation {
         case 'growth':
           this.growthStep(node);
           break;
+        case 'evolution':
+          this.evolutionStep(node);
+          break;
       }
     }
     if (this._settings.trim) this.decayConnections();
@@ -376,6 +416,169 @@ export class Simulation {
       // Java: growthStep never resets the reproduction clock, so once a line is
       // ready it tries to reproduce on every later step.
     }
+  }
+
+  // ---------------------------------------------------------------- evolution (not in Java)
+
+  /**
+   * Evolution mode: like Regular, but every child gets its own copy of the parent's
+   * genome (mutated with chance `mutability`), the genome decides which children are
+   * tried, how long they live and whether they fight, and a child that has drifted far
+   * enough from its family's founder starts a new family.
+   */
+  private evolutionStep(node: number): void {
+    const p = node * MAX_DEGREE;
+    this.reproClock[p]--;
+    if (this.reproClock[p] <= 0 && !this.isEdgeHalf(node, p)) {
+      this.evolveRules(node, p);
+      this.reproClock[p] = this.startReproClock[p];
+    }
+  }
+
+  private evolveRules(node: number, p: number): void {
+    const cols = this.cols;
+    const i = Math.trunc(node / cols);
+    const j = node - i * cols;
+    const parentTo = this.to[p];
+    const ti = Math.trunc(parentTo / cols);
+    const x = j - (parentTo - ti * cols);
+    const y = i - ti;
+    if (x === 0 && y === 0) return;
+    // Two side children (as in normalRules) and one that carries straight on.
+    let sides: [number, number][];
+    if (x !== 0 && y !== 0) sides = [[i, j + x], [i + y, j]];
+    else if (x === 0) sides = [[i + y, j + 1], [i + y, j - 1]];
+    else sides = [[i + 1, j + x], [i - 1, j + x]];
+    const straight: [number, number] = [i + y, j + x];
+
+    const genes = this.genes;
+    const pg = p * GC;
+    const branch = genes[pg + G.branch];
+    const turn = genes[pg + G.turn];
+    const chance = (r: number, c: number) => {
+      // Side of the growth direction (x, y) the child is on: > 0 one way, < 0 the other.
+      const cross = x * (r - i) - y * (c - j);
+      const bias = cross > 0 ? 1 + turn : 1 - turn;
+      return Math.min(1, branch * bias);
+    };
+    const tries: [number, number, number][] = [
+      [sides[0][0], sides[0][1], chance(sides[0][0], sides[0][1])],
+      [sides[1][0], sides[1][1], chance(sides[1][0], sides[1][1])],
+      [straight[0], straight[1], genes[pg + G.straight]],
+    ];
+
+    // Appetite: eat from this node when branching (only when Consume is on).
+    let bite = 0;
+    const appetite = this._settings.consume ? genes[pg + G.appetite] : 0;
+    if (appetite > 0) {
+      bite = Math.min(this.food[node], Math.round(appetite * 10));
+      this.food[node] -= bite;
+    }
+
+    const parentFamily = this.family[p];
+    for (const [r, c, prob] of tries) {
+      if (this.rng.nextDouble() >= prob) continue;
+      if (r < 0 || r >= this.rows || c < 0 || c >= cols) continue;
+      const t = r * cols + c;
+      if (t === node || this.findHalf(node, t) >= 0) continue;
+      this.makeChild(node, p, t, parentFamily, bite, appetite);
+    }
+  }
+
+  private makeChild(node: number, p: number, t: number, parentFamily: number, bite: number, appetite: number): void {
+    const child = this.childGenes;
+    const pg = p * GC;
+    for (let i = 0; i < GC; i++) child[i] = this.genes[pg + i];
+    let family = parentFamily;
+    if (this.rng.nextDouble() < child[G.mutability]) {
+      mutateGenome(child, 0, this.rng, this._settings.mutationSize);
+      const founder = this.founderOf(parentFamily, this.genes, pg);
+      const threshold = this._settings.speciationThreshold;
+      if (threshold > 0 && genomeDistance(child, 0, founder, 0) > threshold) {
+        family = ++this.familyCount;
+        this.families.set(family, { id: family, parent: parentFamily, born: this._stepCount + 1, founder: Array.from(child) });
+      }
+    }
+
+    // Fights: an aggressive child growing into a node held by another family.
+    const aggression = child[G.aggression];
+    if (this._settings.fights && aggression > 0 && this.deg[t] > 0) {
+      const base = t * MAX_DEGREE;
+      let defender = -1;
+      for (let k = 0; k < this.deg[t]; k++) {
+        const s = base + k;
+        if (!this.isEdgeHalf(t, s) && this.family[s] !== family) {
+          defender = s;
+          break;
+        }
+      }
+      if (defender >= 0) {
+        const d = this.genes[defender * GC + G.aggression];
+        if (this.rng.nextDouble() >= aggression / (aggression + d + 0.5)) return; // lost: no child
+        // Won: the defending line is removed. The child only keeps growing if that left the node empty.
+        this.disconnect(t, this.to[defender]);
+      }
+    }
+
+    const { health, delay } = this.tradeOffs(child, appetite, bite);
+    const gti: Gti = {
+      startHealth: Math.max(1, Math.round(health)),
+      color: genomeColor(child),
+      mutationPercentage: Math.round(child[G.mutability] * MUTATION_DIVISOR),
+      reproductionClock: delay,
+      edge: false,
+      family,
+      depthColorIndex: 0,
+      gsrc: child,
+      goff: 0,
+    };
+    const curve = child[G.curve];
+    this.biconnect(node, t, gti, curve > 0.05 ? 1 : 0, curve * 1.1);
+  }
+
+  /**
+   * How genes turn into a child's start health and growth delay. Every advantage has a
+   * cost, so no gene simply runs to its maximum:
+   * - more expected children (branching, straight ahead) share the same health budget;
+   * - living longer than the seed lifespan slows growth (a tip matures before branching);
+   * - waiting longer before branching buys health;
+   * - aggression and appetite cost health; food eaten adds health.
+   */
+  private tradeOffs(child: Float32Array, appetite: number, bite: number): { health: number; delay: number } {
+    const base = this.defaultGenome()[G.lifespan];
+    const lifespan = child[G.lifespan];
+    const children = 2 * child[G.branch] + child[G.straight];
+    const share = 2 / Math.max(0.5, children);
+    const mature = lifespan > base ? (2 * (lifespan - base)) / base : 0;
+    const delay = Math.round(child[G.delay] + mature);
+    const health =
+      lifespan * share * (1 + 0.1 * child[G.delay]) * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) + bite * 3;
+    return { health: Math.max(1, Math.round(health)), delay };
+  }
+
+  /** The founder genome of a family, recording one (from `genes` at `off`) the first time a family is seen. */
+  private founderOf(family: number, genes: Float32Array, off: number): ArrayLike<number> {
+    let f = this.families.get(family);
+    if (!f) {
+      f = { id: family, parent: -1, born: this._stepCount, founder: Array.from(genes.subarray(off, off + GC)) };
+      this.families.set(family, f);
+    }
+    return f.founder;
+  }
+
+  /** Evolution family tree: every family seen in Evolution mode, oldest first. */
+  familyTree(): FamilyRecord[] {
+    return [...this.families.values()].sort((a, b) => a.id - b.id).map((f) => ({ ...f, founder: [...f.founder] }));
+  }
+
+  /** Genome given to seeds and to lines placed without one. */
+  defaultGenome(): Float32Array {
+    const key = `${this.rows},${this.cols},${this._settings.mutationRate}`;
+    if (!this.defaultGenes || key !== this.defaultGenesKey) {
+      this.defaultGenes = defaultGenome(this.rows, this.cols, this._settings.mutationRate / MUTATION_DIVISOR);
+      this.defaultGenesKey = key;
+    }
+    return this.defaultGenes;
   }
 
   /** Java Graph.normalRules: grow two children away from the parent line. */
@@ -476,6 +679,8 @@ export class Simulation {
       edge: false,
       family: this.family[p],
       depthColorIndex: 0,
+      gsrc: this.genes,
+      goff: p * GC,
     };
     out.depthColorIndex = this.bumpDepthIndex(p);
     return out;
@@ -492,6 +697,8 @@ export class Simulation {
       edge: false,
       family: this.family[p],
       depthColorIndex: this.bumpDepthIndex(p),
+      gsrc: this.genes,
+      goff: p * GC,
     };
   }
 
@@ -610,6 +817,11 @@ export class Simulation {
     }
     this.flags[s] = f;
     this.lineId[s] = id;
+    const src = gti.gsrc ?? this.defaultGenome();
+    const off = gti.gsrc ? gti.goff : 0;
+    const genes = this.genes;
+    const dst = s * GC;
+    for (let i = 0; i < GC; i++) genes[dst + i] = src[off + i];
     this.setHealth(from, s, gti.startHealth);
     this.setDeg(from, d + 1);
     return true;
@@ -652,6 +864,7 @@ export class Simulation {
         curveSev[j] = curveSev[i];
         lineId[j] = lineId[i];
       }
+      this.genes.copyWithin((from - 1) * GC, from * GC, end * GC);
     }
     this.setDeg(node, d - 1);
   }
@@ -711,7 +924,7 @@ export class Simulation {
     const to = this.to[s];
     const fr = Math.trunc(node / this.cols);
     const tr = Math.trunc(to / this.cols);
-    return {
+    const out: LineView = {
       id: this.lineId[s],
       fromRow: fr,
       fromCol: node - fr * this.cols,
@@ -725,6 +938,13 @@ export class Simulation {
       curveDirection: this.curveDir[s],
       curveSeverity: this.curveSev[s],
     };
+    if (this._settings.mode === 'evolution' && !this.isEdgeHalf(node, s)) {
+      const genes = new Array<number>(GC);
+      for (let i = 0; i < GC; i++) genes[i] = this.genes[s * GC + i];
+      out.genes = genes;
+      out.thickness = genes[G.thickness];
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- grid setup
@@ -749,7 +969,7 @@ export class Simulation {
    * (same order, same random draws) when rows === cols.
    */
   private outlineGrid(): void {
-    const gti: Gti = { startHealth: 50, color: BLACK, mutationPercentage: 0, reproductionClock: 1, edge: false, family: 0, depthColorIndex: 0 };
+    const gti: Gti = { startHealth: 50, color: BLACK, mutationPercentage: 0, reproductionClock: 1, edge: false, family: 0, depthColorIndex: 0, gsrc: null, goff: 0 };
     const last = this.rows - 1;
     const right = this.cols - 1;
     for (let c = 0; c < this.cols - 1; c++) {
@@ -773,6 +993,7 @@ export class Simulation {
     this.outlineGrid();
     this._stepCount = 0;
     this.familyCount = 0;
+    this.families.clear();
     this.seeded = false;
   }
 
@@ -908,7 +1129,9 @@ export class Simulation {
         n1x = steps;
         n2x = n1x - 1;
       }
-      const gti: Gti = { startHealth: rows + cols, color: BLACK, mutationPercentage: this._settings.mutationRate, reproductionClock: 0, edge: false, family: 0, depthColorIndex: 0 };
+      const gti: Gti = { startHealth: rows + cols, color: BLACK, mutationPercentage: this._settings.mutationRate, reproductionClock: 0, edge: false, family: 0, depthColorIndex: 0, gsrc: null, goff: 0 };
+      // Not in Java: Evolution seeds are coloured by their genome instead of black.
+      if (this._settings.mode === 'evolution') gti.color = genomeColor(this.defaultGenome());
       const [dir, sev] = this.curve();
       this.biconnect(this.index(n1y, n1x), this.index(n2y, n2x), gti, dir, sev);
     }
@@ -1000,7 +1223,21 @@ export class Simulation {
       food: Array.from(this.food),
       regenRate: Array.from(this.regenRate),
       halves,
+      genes: this.snapshotGenes(),
+      families: [...this.families.values()].map((f) => ({ ...f, founder: [...f.founder] })),
     };
+  }
+
+  private snapshotGenes(): number[] {
+    const out: number[] = [];
+    const n = this.rows * this.cols;
+    for (let node = 0; node < n; node++) {
+      for (let k = 0; k < this.deg[node]; k++) {
+        const s = (node * MAX_DEGREE + k) * GC;
+        for (let i = 0; i < GC; i++) out.push(this.genes[s + i]);
+      }
+    }
+    return out;
   }
 
   static fromSnapshot(snap: SimSnapshot): Simulation {
@@ -1016,7 +1253,11 @@ export class Simulation {
     sim._noNewGrowth = snap.noNewGrowth;
     sim.food.set(snap.food);
     sim.regenRate.set(snap.regenRate);
-    for (const h of snap.halves) {
+    const def = sim.defaultGenome();
+    const genes = Array.isArray(snap.genes) && snap.genes.length === snap.halves.length * GC ? snap.genes : null;
+    for (const f of snap.families ?? []) sim.families.set(f.id, { ...f, founder: [...f.founder] });
+    for (let hi = 0; hi < snap.halves.length; hi++) {
+      const h = snap.halves[hi];
       const node = h[0];
       const d = sim.deg[node];
       if (d >= MAX_DEGREE) throw new Error('snapshot has a node with more than 8 lines');
@@ -1033,6 +1274,7 @@ export class Simulation {
       sim.curveDir[s] = h[11];
       sim.curveSev[s] = h[12];
       sim.lineId[s] = h[13];
+      for (let i = 0; i < GC; i++) sim.genes[s * GC + i] = genes ? genes[hi * GC + i] : def[i];
       sim.setHealth(node, s, h[2]);
       sim.setDeg(node, d + 1);
     }

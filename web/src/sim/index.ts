@@ -2,11 +2,13 @@
  * The viewer's link to the simulation core in repo-root `core/`.
  */
 import { DEFAULT_SETTINGS, Simulation, type SimSettings } from '@kaleidoscope/core';
+export { GENES, GENE_COUNT, G, genomeColor, hsl, normGene, denormGene, defaultGenome } from '@kaleidoscope/core';
+export type { FamilyRecord, GeneKey } from '@kaleidoscope/core';
 
 export { Simulation, DEFAULT_SETTINGS };
 export type { GrowthMode, LineInfo, LineView, SeedCount, SimSettings, SimSnapshot, StepDiff } from '@kaleidoscope/core';
 
-export const GROWTH_MODES = ['regular', 'mutation', 'depth', 'growth'] as const;
+export const GROWTH_MODES = ['regular', 'mutation', 'depth', 'growth', 'evolution'] as const;
 
 /** Everything needed to reproduce a run. Matches features/ RunConfig. */
 export interface RunConfig {

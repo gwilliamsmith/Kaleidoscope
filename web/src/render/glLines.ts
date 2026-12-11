@@ -21,11 +21,14 @@
  * without waiting on the GL context. Blitting a WebGL canvas element directly
  * halved the frame rate on Chrome/ANGLE (measured: 60 fps -> 33 fps at 201x201).
  */
-import { displayColor } from './palette';
+import { displayColor, lineColor } from './palette';
 import type { LineView } from '../sim';
 import { curvePoints } from './curves';
 
-/** Bytes per instance: x0, y0, x1, y1 as float32 + RGBA8 color. */
+/**
+ * Bytes per instance: x0, y0, x1, y1 as float32 + RGB8 color + one byte of width
+ * (128 = normal, 0 = removed line, drawn as nothing).
+ */
 const STRIDE = 20;
 const FLOATS = STRIDE / 4;
 
@@ -40,6 +43,7 @@ uniform float halfWidth;
 out vec2 vPos;
 flat out vec4 vSeg;
 flat out vec4 vColor;
+flat out float vHalf;
 void main() {
   vec2 a = origin + (seg.xy + 0.5) * cellPx;
   vec2 b = origin + (seg.zw + 0.5) * cellPx;
@@ -47,7 +51,8 @@ void main() {
   float len = length(d);
   vec2 dir = len > 0.0 ? d / len : vec2(1.0, 0.0);
   vec2 nrm = vec2(-dir.y, dir.x);
-  float r = halfWidth + 1.0;
+  vHalf = halfWidth * color.a * (255.0 / 128.0);
+  float r = vHalf + 1.0;
   // corner.x in {0,1} along the segment (extended by r at both ends), corner.y in {-1,1} across it.
   vec2 p = mix(a - dir * r, b + dir * r, corner.x) + nrm * (corner.y * r);
   vPos = p;
@@ -62,7 +67,7 @@ precision highp float;
 in vec2 vPos;
 flat in vec4 vSeg;
 flat in vec4 vColor;
-uniform float halfWidth;
+flat in float vHalf;
 out vec4 outColor;
 void main() {
   vec2 a = vSeg.xy;
@@ -70,7 +75,8 @@ void main() {
   vec2 pa = vPos - a;
   float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
   float dist = length(pa - ba * h);
-  float cover = clamp(halfWidth + 0.5 - dist, 0.0, 1.0) * vColor.a;
+  if (vColor.a == 0.0) discard;
+  float cover = clamp(vHalf + 0.5 - dist, 0.0, 1.0);
   if (cover <= 0.0) discard;
   outColor = vec4(vColor.rgb * cover, cover);
 }`;
@@ -121,11 +127,13 @@ class InstanceList {
     const n = pts ? pts.length / 2 - 1 : 1;
     while ((this.count + n) * STRIDE > this.data.byteLength) this.grow();
     const first = this.count;
+    const color = lineColor(l);
+    const width = Math.max(1, Math.min(255, Math.round((l.thickness ?? 1) * 128)));
     if (!pts) {
-      this.write(this.count++, l.fromCol, l.fromRow, l.toCol, l.toRow, l.color);
+      this.write(this.count++, l.fromCol, l.fromRow, l.toCol, l.toRow, color, width);
     } else {
       for (let k = 0; k < n; k++) {
-        this.write(this.count++, pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3], l.color);
+        this.write(this.count++, pts[2 * k], pts[2 * k + 1], pts[2 * k + 2], pts[2 * k + 3], color, width);
       }
     }
     this.slots.set(l.id, [first, n]);
@@ -173,7 +181,7 @@ class InstanceList {
     this.dirtyHi = -1;
   }
 
-  private write(i: number, x0: number, y0: number, x1: number, y1: number, rgb: number): void {
+  private write(i: number, x0: number, y0: number, x1: number, y1: number, rgb: number, width: number): void {
     const f = i * FLOATS;
     this.f32[f] = x0;
     this.f32[f + 1] = y0;
@@ -184,7 +192,7 @@ class InstanceList {
     this.u8[b] = (color >> 16) & 255;
     this.u8[b + 1] = (color >> 8) & 255;
     this.u8[b + 2] = color & 255;
-    this.u8[b + 3] = 255;
+    this.u8[b + 3] = width;
   }
 
   private touch(i: number): void {

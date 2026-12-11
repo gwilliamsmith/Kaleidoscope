@@ -5,6 +5,7 @@ import { Features, mountFeaturesPanel } from './features';
 import { brushInfo, mountCanvasInput, mountControls, UiState } from './ui/controls';
 import { logStats, mountStats } from './ui/stats';
 import { simFromLegacy } from './legacy';
+import { mountEvolution } from './ui/evolution';
 
 const canvas = document.getElementById('canvas') as HTMLCanvasElement;
 const start = initialRun();
@@ -27,6 +28,7 @@ features.pickCell = (done) => {
 };
 mountFeaturesPanel(document.getElementById('feature-controls') as HTMLElement, features);
 mountStats(app, document.getElementById('stats-card') as HTMLDetailsElement, document.getElementById('stats') as HTMLElement);
+mountEvolution(app, document.getElementById('evo-card') as HTMLDetailsElement);
 app.renderer.fit();
 
 // Handy for debugging from the console.
