@@ -46,6 +46,16 @@ export interface SimSettings {
   ageWeakens: boolean;
   /** Evolution mode: lifespan and growth delay mutate together (soft link, correlation PACE_LINK). Default true. */
   linkedPace: boolean;
+  /**
+   * Evolution mode: how much fights cost the attacker. At 1, losing takes 60% of the parent
+   * line's start health and winning takes 30% from the child. 0 = fights are free. Default 0.5.
+   */
+  fightCost: number;
+  /**
+   * Evolution mode: thickness is armour (defends better, shorter life) and curvature is
+   * evasion (attacks on it miss more, but its own attacks are weaker). Default true.
+   */
+  bodyGenes: boolean;
 }
 
 export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
@@ -63,6 +73,8 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   fights: true,
   ageWeakens: true,
   linkedPace: true,
+  fightCost: 0.5,
+  bodyGenes: true,
 });
 
 export interface SimConfig {

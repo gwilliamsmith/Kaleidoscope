@@ -61,6 +61,17 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     app.setSettings({ fights: fights.checked });
     saveSettings();
   });
+  const cost = $<HTMLInputElement>('evo-cost');
+  const costOut = $<HTMLOutputElement>('evo-cost-out');
+  const body = $<HTMLInputElement>('evo-body');
+  cost.addEventListener('input', () => {
+    app.setSettings({ fightCost: Number(cost.value) / 10 });
+    saveSettings();
+  });
+  body.addEventListener('change', () => {
+    app.setSettings({ bodyGenes: body.checked });
+    saveSettings();
+  });
   const age = $<HTMLInputElement>('evo-age');
   const pace = $<HTMLInputElement>('evo-pace');
   age.addEventListener('change', () => {
@@ -108,6 +119,10 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     size.value = String(Math.round(s.mutationSize * 4));
     sizeOut.textContent = `${s.mutationSize.toFixed(2)}×`;
     fights.checked = s.fights;
+    cost.value = String(Math.round(s.fightCost * 10));
+    costOut.textContent = s.fightCost > 0 ? `${s.fightCost.toFixed(1)}×` : 'Free';
+    cost.disabled = !s.fights;
+    body.checked = s.bodyGenes;
     age.checked = s.ageWeakens;
     age.disabled = !s.fights;
     pace.checked = s.linkedPace;

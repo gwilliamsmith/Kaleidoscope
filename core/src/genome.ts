@@ -43,8 +43,8 @@ export const GENES: readonly GeneSpec[] = Object.freeze([
   { key: 'mutability', label: 'Mutability', min: 0.0005, max: 1, log: true, description: 'Chance a child mutates. It mutates too.' },
   { key: 'appetite', label: 'Appetite', min: 0, max: 1, log: false, description: 'Food eaten when branching, turned into health. Needs Consume; costs lifespan.' },
   { key: 'aggression', label: 'Aggression', min: 0, max: 1, log: false, description: 'Chance to win a fight when growing into another family. Costs lifespan.' },
-  { key: 'curve', label: 'Curvature', min: 0, max: 1, log: false, description: 'How much lines bend (shown when Curves is on).' },
-  { key: 'thickness', label: 'Thickness', min: 0.5, max: 3, log: false, description: 'Drawn line width.' },
+  { key: 'curve', label: 'Curvature', min: 0, max: 1, log: false, description: 'Evasion: attacks on it miss more, but its own attacks are weaker. Drawn bent when Curves is on.' },
+  { key: 'thickness', label: 'Thickness', min: 0.5, max: 3, log: false, description: 'Armour: defends better in fights, but lives shorter. Drawn as line width.' },
 ] satisfies GeneSpec[]);
 
 export const GENE_COUNT = GENES.length;

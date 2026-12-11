@@ -91,6 +91,8 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   out.fights = out.fights === undefined ? DEFAULT_SETTINGS.fights : Boolean(out.fights);
   out.ageWeakens = out.ageWeakens === undefined ? DEFAULT_SETTINGS.ageWeakens : Boolean(out.ageWeakens);
   out.linkedPace = out.linkedPace === undefined ? DEFAULT_SETTINGS.linkedPace : Boolean(out.linkedPace);
+  out.fightCost = num(out.fightCost, 0, 3, DEFAULT_SETTINGS.fightCost);
+  out.bodyGenes = out.bodyGenes === undefined ? DEFAULT_SETTINGS.bodyGenes : Boolean(out.bodyGenes);
   return out;
 }
 
@@ -516,22 +518,36 @@ export class Simulation {
         }
       }
       if (defender >= 0) {
-        let defence = this.genes[defender * GC + G.aggression] + 0.5;
+        const dg = defender * GC;
+        let attack = aggression;
+        let defence = this.genes[dg + G.aggression] + 0.5;
+        let hit = 1;
         const left = Math.max(0, this.healthOf(t, defender));
         if (this._settings.ageWeakens) {
           // Old lines (little health left) defend worse.
           defence *= Math.max(0.05, Math.min(1, left / Math.max(1, this.startHealth[defender])));
         }
-        if (this.rng.nextDouble() >= aggression / (aggression + defence)) return; // lost: no child
+        if (this._settings.bodyGenes) {
+          attack *= 1 - 0.5 * child[G.curve]; // bent lines strike weakly
+          defence *= this.genes[dg + G.thickness]; // thick lines are armoured
+          hit = 1 - 0.5 * this.genes[dg + G.curve]; // and bent ones are hard to hit
+        }
+        if (this.rng.nextDouble() >= hit * (attack / (attack + defence))) {
+          // Lost: no child, and the parent line is hurt.
+          this.injure(node, p, Math.round(0.6 * this._settings.fightCost * this.startHealth[p]));
+          return;
+        }
         // Won: the defending line is removed. The child only keeps growing if that left the node empty.
         this.disconnect(t, this.to[defender]);
         if (this._settings.ageWeakens) stolen = Math.round(left / 2);
+        // Winning costs the child some of its parent's health worth.
+        stolen -= Math.round(0.3 * this._settings.fightCost * this.startHealth[p]);
       }
     }
 
     const { health, delay } = this.tradeOffs(child, appetite, bite);
     const gti: Gti = {
-      startHealth: health + stolen,
+      startHealth: Math.max(1, health + stolen),
       color: genomeColor(child),
       mutationPercentage: Math.round(child[G.mutability] * MUTATION_DIVISOR),
       reproductionClock: delay,
@@ -545,13 +561,24 @@ export class Simulation {
     this.biconnect(node, t, gti, curve > 0.05 ? 1 : 0, curve * 1.1);
   }
 
+  /** Take `damage` health from the line whose half `s` is at `node` (both halves). */
+  private injure(node: number, s: number, damage: number): void {
+    if (damage <= 0 || this.isEdgeHalf(node, s)) return;
+    const other = this.to[s];
+    const k = this.findHalf(other, node);
+    const h = this.healthOf(node, s) - damage;
+    this.setHealth(node, s, h);
+    if (k >= 0) this.setHealth(other, other * MAX_DEGREE + k, h);
+  }
+
   /**
    * How genes turn into a child's start health and growth delay. Every advantage has a
    * cost, so no gene simply runs to its maximum:
    * - more expected children (branching, straight ahead) share the same health budget;
    * - living longer than the seed lifespan slows growth (a tip matures before branching);
    * - waiting longer before branching buys health;
-   * - aggression and appetite cost health; food eaten adds health.
+   * - aggression and appetite cost health; food eaten adds health;
+   * - with body genes, thick (armoured) lines live shorter (health / sqrt(thickness)).
    */
   private tradeOffs(child: Float32Array, appetite: number, bite: number): { health: number; delay: number } {
     const base = this.defaultGenome()[G.lifespan];
@@ -560,8 +587,10 @@ export class Simulation {
     const share = 2 / Math.max(0.5, children);
     const mature = lifespan > base ? (2 * (lifespan - base)) / base : 0;
     const delay = Math.round(child[G.delay] + mature);
+    const armour = this._settings.bodyGenes ? 1 / Math.sqrt(child[G.thickness]) : 1;
     const health =
-      lifespan * share * (1 + 0.1 * child[G.delay]) * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) + bite * 3;
+      lifespan * share * armour * (1 + 0.1 * child[G.delay]) * (1 - 0.6 * child[G.aggression]) * (1 - 0.5 * appetite) +
+      bite * 3;
     return { health: Math.max(1, Math.round(health)), delay };
   }
 
