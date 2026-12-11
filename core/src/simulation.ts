@@ -94,6 +94,7 @@ function normalizeSettings(s: Partial<SimSettings> | undefined, base: SimSetting
   out.ageWeakens = out.ageWeakens === undefined ? DEFAULT_SETTINGS.ageWeakens : Boolean(out.ageWeakens);
   out.linkedPace = out.linkedPace === undefined ? DEFAULT_SETTINGS.linkedPace : Boolean(out.linkedPace);
   out.fightCost = num(out.fightCost, 0, 3, DEFAULT_SETTINGS.fightCost);
+  out.reproductionCost = num(out.reproductionCost, 0, 2, DEFAULT_SETTINGS.reproductionCost);
   out.bodyGenes = out.bodyGenes === undefined ? DEFAULT_SETTINGS.bodyGenes : Boolean(out.bodyGenes);
   out.terrainStrength = num(out.terrainStrength, 0, 10, DEFAULT_SETTINGS.terrainStrength);
   for (const k of ['seek', 'crowdingCosts'] as const) out[k] = out[k] === undefined ? DEFAULT_SETTINGS[k] : Boolean(out[k]);
@@ -513,6 +514,17 @@ export class Simulation {
       }
     }
 
+    const { health, delay } = this.tradeOffs(child, appetite, bite, t);
+
+    // Reproduction cost: the parent line pays part of the child's health up front, and
+    // can't have a child it can't afford. Paid even if the child then loses a fight.
+    const rc = this._settings.reproductionCost;
+    if (rc > 0) {
+      const price = Math.max(1, Math.round(rc * health));
+      if (this.healthOf(node, p) - price < 1) return;
+      this.injure(node, p, price);
+    }
+
     // Fights: an aggressive child growing into a node held by another family.
     const aggression = child[G.aggression];
     let stolen = 0;
@@ -554,7 +566,6 @@ export class Simulation {
       }
     }
 
-    const { health, delay } = this.tradeOffs(child, appetite, bite, t);
     const gti: Gti = {
       startHealth: Math.max(1, health + stolen),
       color: genomeColor(child),

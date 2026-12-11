@@ -52,6 +52,12 @@ export interface SimSettings {
    */
   fightCost: number;
   /**
+   * Evolution mode: share of a child's start health its parent line pays to have it (0..2).
+   * A parent that can't pay keeps the child unborn. 0 = free. Default 0.4.
+   * Measured on 101x101: about 0.7 and up, populations die out.
+   */
+  reproductionCost: number;
+  /**
    * Evolution mode: thickness is armour (defends better, shorter life) and curvature is
    * evasion (attacks on it miss more, but its own attacks are weaker). Default true.
    */
@@ -83,6 +89,7 @@ export const DEFAULT_SETTINGS: Readonly<SimSettings> = Object.freeze({
   ageWeakens: true,
   linkedPace: true,
   fightCost: 0.5,
+  reproductionCost: 0.4,
   bodyGenes: true,
   terrainStrength: 6,
   seek: true,

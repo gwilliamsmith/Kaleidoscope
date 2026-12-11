@@ -62,6 +62,12 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     app.setSettings({ fights: fights.checked });
     saveSettings();
   });
+  const repro = $<HTMLInputElement>('evo-repro');
+  const reproOut = $<HTMLOutputElement>('evo-repro-out');
+  repro.addEventListener('input', () => {
+    app.setSettings({ reproductionCost: Number(repro.value) / 20 });
+    saveSettings();
+  });
   const terrain = $<HTMLInputElement>('evo-terrain');
   const terrainOut = $<HTMLOutputElement>('evo-terrain-out');
   const seek = $<HTMLInputElement>('evo-seek');
@@ -136,6 +142,8 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
     size.value = String(Math.round(s.mutationSize * 4));
     sizeOut.textContent = `${s.mutationSize.toFixed(2)}×`;
     fights.checked = s.fights;
+    repro.value = String(Math.round(s.reproductionCost * 20));
+    reproOut.textContent = s.reproductionCost > 0 ? s.reproductionCost.toFixed(2) : 'Free';
     terrain.value = String(Math.round(s.terrainStrength));
     terrainOut.textContent = s.terrainStrength > 0 ? String(Math.round(s.terrainStrength)) : 'Off';
     seek.checked = s.seek;

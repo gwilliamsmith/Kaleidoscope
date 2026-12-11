@@ -154,6 +154,10 @@
             </label>
             <label class="switch"><input id="evo-body" type="checkbox" /><span>Armour &amp; evasion</span><small>Thick lines defend better but live shorter; bent lines dodge attacks but strike weakly</small></label>
             <label class="field">
+              <span class="label-row" title="Share of a child's start health its parent pays to have it. Parents that can't pay have fewer children. Higher: fewer fighters, more explorers, emptier grid. Around 0.7 and up, populations die out.">Reproduction cost <output id="evo-repro-out"></output></span>
+              <input id="evo-repro" type="range" min="0" max="20" step="1" />
+            </label>
+            <label class="field">
               <span class="label-row" title="How much it costs a line to grow on ground that doesn't suit its genes. Rich ground suits hungry, fast, bushy, armoured lines; barren ground suits frugal, slow, sparse, thin, long-lived ones. Off: no terrain.">Terrain strength <output id="evo-terrain-out"></output></span>
               <input id="evo-terrain" type="range" min="0" max="10" step="1" />
             </label>
