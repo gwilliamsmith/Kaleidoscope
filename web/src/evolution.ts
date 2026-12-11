@@ -29,7 +29,15 @@ export function gradient(t: number): number {
 }
 
 /** A distinct colour per family id (golden-angle hues). */
+let familySource: ((family: number) => number) | null = null;
+
+/** Where family colours come from (the current sim, whose families drift from their parent's colour). */
+export function setFamilySource(fn: ((family: number) => number) | null): void {
+  familySource = fn;
+}
+
 export function familyColor(family: number): number {
+  if (familySource) return familySource(family);
   const h = (family * 0.618033988749895) % 1;
   return hsl(h, 0.75, family % 2 ? 0.55 : 0.62);
 }
@@ -50,7 +58,7 @@ export const LENSES: Lens[] = [
       return (ch(0) << 16) | (ch(1) << 8) | ch(2);
     },
   },
-  { key: 'family', label: 'Family', color: (l) => familyColor(l.family) },
+  { key: 'family', label: 'Family (lineages drift in colour)', color: (l) => familyColor(l.family) },
   { key: 'terrain', label: 'Terrain (barren → rich)', color: (l) => {
     const r = terrainSource?.(l.fromRow, l.fromCol);
     return r == null ? undefined : terrainColor(r);

@@ -29,6 +29,8 @@ import {
   GENE_COUNT,
   clampGene,
   defaultGenome,
+  familyShade,
+  shadeColor,
   genomeColor,
   genomeDistance,
   makeTerrain,
@@ -598,7 +600,8 @@ export class Simulation {
       const threshold = this._settings.speciationThreshold;
       if (threshold > 0 && genomeDistance(child, 0, founder, 0) > threshold) {
         family = ++this.familyCount;
-        this.families.set(family, { id: family, parent: parentFamily, born: this._stepCount + 1, founder: Array.from(child) });
+        const shade = familyShade(family, this.families.get(parentFamily));
+        this.families.set(family, { id: family, parent: parentFamily, born: this._stepCount + 1, founder: Array.from(child), ...shade });
       }
     }
 
@@ -795,10 +798,16 @@ export class Simulation {
   private founderOf(family: number, genes: Float32Array, off: number): ArrayLike<number> {
     let f = this.families.get(family);
     if (!f) {
-      f = { id: family, parent: -1, born: this._stepCount, founder: Array.from(genes.subarray(off, off + GC)) };
+      f = { id: family, parent: -1, born: this._stepCount, founder: Array.from(genes.subarray(off, off + GC)), ...familyShade(family) };
       this.families.set(family, f);
     }
     return f.founder;
+  }
+
+  /** Colour of a family: drifts from its parent family's, so lineages share nearby colours. */
+  familyColor(family: number): number {
+    const f = this.families.get(family);
+    return shadeColor(f && f.hue !== undefined && f.light !== undefined ? { hue: f.hue, light: f.light } : familyShade(family));
   }
 
   /** Evolution family tree: every family seen in Evolution mode, oldest first. */

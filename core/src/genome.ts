@@ -183,6 +183,42 @@ export interface FamilyRecord {
   born: number;
   /** Founder genome; drift is measured from here. */
   founder: number[];
+  /** Family colour hue 0..1 and lightness; a split family starts near its parent's (see familyShade). */
+  hue?: number;
+  light?: number;
+}
+
+/** Most a new family's hue moves from its parent's (as a share of the wheel). */
+export const FAMILY_HUE_DRIFT = 0.06;
+/** Most a new family's lightness moves from its parent's. */
+export const FAMILY_LIGHT_DRIFT = 0.05;
+
+/** Repeatable pseudo-random 0..1 from an integer (does not touch the simulation's RNG). */
+function hash01(n: number, salt: number): number {
+  let x = Math.imul(n ^ Math.imul(salt, 0x9e3779b1), 0x85ebca6b);
+  x ^= x >>> 13;
+  x = Math.imul(x, 0xc2b2ae35);
+  x ^= x >>> 16;
+  return (x >>> 0) / 4294967296;
+}
+
+/**
+ * Colour shade of a family. Root families (seeds, drawn lines) are spread around the wheel;
+ * a family that split off starts a small random step from its parent, so lineages drift
+ * through nearby colours over time and related families look alike.
+ */
+export function familyShade(id: number, parent?: { hue?: number; light?: number } | null): { hue: number; light: number } {
+  if (!parent || parent.hue === undefined || parent.light === undefined) {
+    return { hue: (id * 0.618033988749895) % 1, light: id % 2 ? 0.55 : 0.62 };
+  }
+  const hue = (((parent.hue + (hash01(id, 1) * 2 - 1) * FAMILY_HUE_DRIFT) % 1) + 1) % 1;
+  const light = Math.max(0.4, Math.min(0.72, parent.light + (hash01(id, 2) * 2 - 1) * FAMILY_LIGHT_DRIFT));
+  return { hue, light };
+}
+
+/** RGB colour for a family shade. */
+export function shadeColor(shade: { hue: number; light: number }): number {
+  return hsl(shade.hue, 0.75, shade.light);
 }
 
 /**

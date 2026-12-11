@@ -140,6 +140,20 @@ describe('Evolution mode', () => {
     expect(fast).toBeLessThan(flat / 2);
   });
 
+  it('gives split families a colour near their parent family', () => {
+    const sim = run(make({ speciationThreshold: 0.05 }), 300);
+    const tree = sim.familyTree();
+    const byId = new Map(tree.map((f) => [f.id, f]));
+    const kids = tree.filter((f) => byId.get(f.parent)?.hue !== undefined).slice(0, 50);
+    expect(kids.length).toBeGreaterThan(10);
+    for (const f of kids) {
+      const p = byId.get(f.parent)!;
+      const dh = Math.abs(f.hue! - p.hue!);
+      expect(Math.min(dh, 1 - dh)).toBeLessThanOrEqual(0.0601);
+      expect(sim.familyColor(f.id)).not.toBe(sim.familyColor(p.id));
+    }
+  });
+
   it('makes a terrain map on demand and keeps it through snapshots', () => {
     const sim = make();
     expect(sim.terrainAt(10, 10)).toBeNull();

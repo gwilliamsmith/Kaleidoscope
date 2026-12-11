@@ -7,7 +7,7 @@ import type { App } from '../app';
 import { savePrefs, loadPrefs } from '../prefs';
 import { GENES, HUE_WHEEL, genomeColor, hsl, type SeekRange } from '../sim';
 import { setLineLens, displayColor } from '../render/palette';
-import { LENSES, familyColor, fitRange, fitRgb, rgb, setTerrainSource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
+import { LENSES, familyColor, fitRange, fitRgb, rgb, setTerrainSource, setFamilySource, familyTreeRows, gradient, populationStats, type GeneSample, type LensKey } from '../evolution';
 import { hexColor } from '../stats';
 
 const REFRESH_MS = 300;
@@ -29,6 +29,7 @@ export function mountEvolution(app: App, card: HTMLDetailsElement): void {
 
   for (const l of LENSES) lensSel.add(new Option(l.label, l.key));
   setTerrainSource((r, c) => app.sim.terrainAt(r, c));
+  setFamilySource((f) => app.sim.familyColor(f));
   const rgbBox = $('evo-rgb');
   const wheel = $('evo-wheel');
   const rgbSelects = [...rgbBox.querySelectorAll('select')];
